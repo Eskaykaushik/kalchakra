@@ -1,0 +1,499 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"
+    />
+    <meta name="theme-color" content="#05040c" />
+    <title>Kalchakra — The Wheel of Time</title>
+    <style>
+      :root {
+        --gold: #f0c06a;
+        --gold-dim: rgba(240, 192, 106, 0.55);
+        --ink: #f6ead3;
+        --bg: #05040c;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        overflow: hidden;
+        background: var(--bg);
+      }
+
+      body {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        color: var(--ink);
+        user-select: none;
+        -webkit-user-select: none;
+        -webkit-tap-highlight-color: transparent;
+      }
+
+      #stage {
+        position: fixed;
+        inset: 0;
+      }
+
+      #stage canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+
+      #vignette {
+        position: fixed;
+        inset: 0;
+        pointer-events: none;
+        background: radial-gradient(
+          circle at 50% 42%,
+          transparent 45%,
+          rgba(0, 0, 0, 0.62) 100%
+        );
+        transition:
+          background 0.4s ease,
+          box-shadow 0.4s ease;
+      }
+
+      body.timeslip #vignette {
+        box-shadow: inset 0 0 160px rgba(120, 200, 255, 0.35);
+        background: radial-gradient(
+          circle at 50% 42%,
+          rgba(120, 200, 255, 0.06) 0%,
+          transparent 55%,
+          rgba(10, 20, 50, 0.75) 100%
+        );
+      }
+
+      #hud {
+        position: fixed;
+        inset: 0;
+        pointer-events: none;
+        padding: clamp(14px, 2.4vw, 30px);
+      }
+
+      .hud-block {
+        position: absolute;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+      }
+
+      .tl {
+        top: clamp(14px, 2.4vw, 30px);
+        left: clamp(14px, 2.4vw, 30px);
+      }
+
+      .tr {
+        top: clamp(14px, 2.4vw, 30px);
+        right: clamp(14px, 2.4vw, 30px);
+        align-items: flex-end;
+        text-align: right;
+      }
+
+      .bl {
+        bottom: clamp(14px, 2.4vw, 30px);
+        left: clamp(14px, 2.4vw, 30px);
+      }
+
+      .label {
+        font-size: 10px;
+        letter-spacing: 0.24em;
+        color: var(--gold-dim);
+      }
+
+      .value {
+        font-family: Georgia, "Times New Roman", serif;
+        font-size: clamp(20px, 2.6vw, 30px);
+        letter-spacing: 0.04em;
+        color: var(--ink);
+      }
+
+      .sub {
+        font-size: 11px;
+        color: rgba(246, 234, 211, 0.7);
+        letter-spacing: 0.08em;
+      }
+
+      .chakra-icon {
+        color: var(--gold);
+        text-shadow: 0 0 10px rgba(240, 192, 106, 0.7);
+      }
+
+      #era {
+        position: fixed;
+        top: clamp(14px, 2.4vw, 30px);
+        left: 50%;
+        transform: translateX(-50%);
+        font-size: 11px;
+        letter-spacing: 0.4em;
+        color: var(--gold);
+        opacity: 0.85;
+        text-shadow: 0 0 18px rgba(240, 192, 106, 0.5);
+        white-space: nowrap;
+      }
+
+      #era.flash {
+        animation: eraFlash 1.6s ease-out;
+      }
+
+      @keyframes eraFlash {
+        0% {
+          opacity: 0;
+          letter-spacing: 0.8em;
+        }
+        25% {
+          opacity: 1;
+        }
+        100% {
+          opacity: 0.85;
+          letter-spacing: 0.4em;
+        }
+      }
+
+      .meter {
+        width: clamp(150px, 18vw, 220px);
+        height: 7px;
+        border: 1px solid rgba(240, 192, 106, 0.3);
+        background: rgba(255, 255, 255, 0.06);
+        margin: 5px 0 4px;
+      }
+
+      #meterFill {
+        height: 100%;
+        width: 0%;
+        background: linear-gradient(90deg, #b8632d, #f0c06a);
+        box-shadow: 0 0 12px rgba(240, 192, 106, 0.55);
+        transition: width 0.12s linear;
+      }
+
+      #slipHint {
+        font-size: 10px;
+        letter-spacing: 0.12em;
+        color: rgba(246, 234, 211, 0.6);
+      }
+
+      .screen {
+        position: fixed;
+        inset: 0;
+        display: grid;
+        place-items: center;
+        padding: 24px;
+        background: radial-gradient(
+          circle at 50% 40%,
+          rgba(10, 8, 20, 0.35),
+          rgba(4, 3, 10, 0.88) 75%
+        );
+        transition: opacity 0.35s ease;
+        z-index: 10;
+      }
+
+      .screen.hidden {
+        opacity: 0;
+        pointer-events: none;
+      }
+
+      .card {
+        width: min(560px, 92vw);
+        padding: clamp(24px, 4vw, 44px);
+        text-align: center;
+        background: linear-gradient(
+          180deg,
+          rgba(20, 14, 28, 0.86),
+          rgba(8, 6, 16, 0.9)
+        );
+        border: 1px solid rgba(240, 192, 106, 0.28);
+        box-shadow:
+          0 30px 80px rgba(0, 0, 0, 0.55),
+          inset 0 0 60px rgba(240, 192, 106, 0.04);
+        position: relative;
+      }
+
+      .card::before,
+      .card::after {
+        content: "";
+        position: absolute;
+        left: 12px;
+        right: 12px;
+        height: 1px;
+        background: linear-gradient(
+          90deg,
+          transparent,
+          rgba(240, 192, 106, 0.5),
+          transparent
+        );
+      }
+
+      .card::before {
+        top: 10px;
+      }
+
+      .card::after {
+        bottom: 10px;
+      }
+
+      .kicker {
+        font-size: 10px;
+        letter-spacing: 0.42em;
+        color: var(--gold);
+        opacity: 0.8;
+      }
+
+      h1 {
+        margin: 10px 0 8px;
+        font-family: Georgia, "Times New Roman", serif;
+        font-weight: 400;
+        font-size: clamp(42px, 9vw, 76px);
+        letter-spacing: 0.14em;
+        color: #ffe6ad;
+        text-shadow: 0 0 30px rgba(240, 170, 70, 0.35);
+      }
+
+      .tagline {
+        margin: 0 auto 22px;
+        max-width: 40ch;
+        font-family: Georgia, "Times New Roman", serif;
+        font-style: italic;
+        font-size: 15px;
+        line-height: 1.5;
+        color: rgba(246, 234, 211, 0.75);
+      }
+
+      .keys {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 8px 18px;
+        margin: 0 auto 24px;
+        max-width: 420px;
+        font-size: 11px;
+        letter-spacing: 0.06em;
+        color: rgba(246, 234, 211, 0.7);
+      }
+
+      .keys b {
+        color: var(--gold);
+        font-weight: 600;
+      }
+
+      .runner-label {
+        margin: 0 0 8px;
+        font-size: 10px;
+        letter-spacing: 0.32em;
+        color: var(--gold-dim);
+      }
+
+      .runner-select {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 7px;
+        margin: 0 auto 20px;
+        max-width: 430px;
+      }
+
+      .runner-card {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 3px;
+        padding: 9px 4px 8px;
+        font: inherit;
+        font-size: 10px;
+        letter-spacing: 0.12em;
+        color: rgba(246, 234, 211, 0.72);
+        background: rgba(255, 255, 255, 0.035);
+        border: 1px solid rgba(240, 192, 106, 0.18);
+        box-shadow: none;
+      }
+
+      .runner-card:hover {
+        transform: translateY(-1px);
+        border-color: rgba(240, 192, 106, 0.5);
+        box-shadow: none;
+      }
+
+      .runner-card.active {
+        border-color: var(--gold);
+        background: rgba(240, 192, 106, 0.12);
+        color: #ffe6ad;
+        box-shadow: 0 0 18px rgba(240, 192, 106, 0.16);
+      }
+
+      .runner-card b {
+        font-family: Georgia, "Times New Roman", serif;
+        font-size: 12px;
+        font-weight: 400;
+        letter-spacing: 0.16em;
+      }
+
+      .runner-card small {
+        font-size: 8.5px;
+        letter-spacing: 0.06em;
+        opacity: 0.62;
+      }
+
+      .runner-dot {
+        width: 9px;
+        height: 9px;
+        border-radius: 50%;
+        background: var(--dot);
+        box-shadow: 0 0 9px var(--dot);
+      }
+
+      button {
+        font: inherit;
+        letter-spacing: 0.22em;
+        font-size: 12px;
+        color: #1a0f06;
+        background: linear-gradient(180deg, #f5cd85, #d79b44);
+        border: 0;
+        padding: 14px 26px;
+        cursor: pointer;
+        box-shadow: 0 8px 24px rgba(215, 155, 68, 0.3);
+        transition:
+          transform 0.15s ease,
+          box-shadow 0.15s ease;
+      }
+
+      button:hover {
+        transform: translateY(-1px);
+        box-shadow: 0 12px 30px rgba(215, 155, 68, 0.45);
+      }
+
+      button:active {
+        transform: translateY(1px);
+      }
+
+      .fine {
+        margin: 16px 0 0;
+        font-size: 10px;
+        letter-spacing: 0.14em;
+        color: rgba(246, 234, 211, 0.4);
+      }
+
+      .stats {
+        display: flex;
+        justify-content: center;
+        gap: clamp(20px, 5vw, 54px);
+        margin: 22px 0 26px;
+      }
+
+      .stats > div {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+
+      .stats b {
+        font-family: Georgia, "Times New Roman", serif;
+        font-size: 24px;
+        font-weight: 400;
+        color: #ffe6ad;
+      }
+
+      @media (max-width: 520px) {
+        .keys {
+          grid-template-columns: 1fr;
+        }
+
+        h1 {
+          letter-spacing: 0.08em;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="stage"></div>
+    <div id="vignette"></div>
+
+    <div id="hud">
+      <div class="hud-block tl">
+        <span class="label">DISTANCE</span>
+        <span id="distance" class="value">0 m</span>
+        <span class="sub"
+          ><span class="chakra-icon">◉</span>
+          <span id="chakraCount">0</span> chakras</span
+        >
+      </div>
+
+      <div id="era">VILLAGE NOON</div>
+
+      <div class="hud-block tr">
+        <span class="label">BEST</span>
+        <span id="best" class="value">0 m</span>
+      </div>
+
+      <div class="hud-block bl">
+        <span class="label">TIME SLIP</span>
+        <div class="meter"><div id="meterFill"></div></div>
+        <span id="slipHint" class="sub">8 chakras to charge</span>
+      </div>
+    </div>
+
+    <div id="overlay" class="screen">
+      <div class="card">
+        <div class="kicker">THE WHEEL OF TIME</div>
+        <h1>KALCHAKRA</h1>
+        <p class="tagline">
+          Outrun the turning day. The village remembers every step.
+        </p>
+        <div class="keys">
+          <span><b>A / D</b> switch lane</span>
+          <span><b>W / Space</b> jump</span>
+          <span><b>S / ↓</b> slide</span>
+          <span><b>E</b> time slip</span>
+        </div>
+        <p class="runner-label">CHOOSE YOUR RUNNER</p>
+        <div class="runner-select" id="runnerSelect">
+          <button type="button" class="runner-card" data-runner="0">
+            <span class="runner-dot" style="--dot: #2a9d8f"></span>
+            <b>MEERA</b>
+            <small>teal courier</small>
+          </button>
+          <button type="button" class="runner-card" data-runner="1">
+            <span class="runner-dot" style="--dot: #f2b93c"></span>
+            <b>ARJUN</b>
+            <small>turban pehalwan</small>
+          </button>
+          <button type="button" class="runner-card" data-runner="2">
+            <span class="runner-dot" style="--dot: #4a7dd6"></span>
+            <b>CHOTU</b>
+            <small>gully cricketer</small>
+          </button>
+        </div>
+        <button id="startBtn">BEGIN THE RUN</button>
+        <p class="fine">SWIPE ON TOUCH · R TO RESTART</p>
+      </div>
+    </div>
+
+    <div id="gameover" class="screen hidden">
+      <div class="card">
+        <div class="kicker">THE WHEEL STOPS</div>
+        <h1>RUN ENDED</h1>
+        <div class="stats">
+          <div>
+            <span class="label">DISTANCE</span>
+            <b id="finalDistance">0 m</b>
+          </div>
+          <div>
+            <span class="label">CHAKRAS</span>
+            <b id="finalChakras">0</b>
+          </div>
+          <div>
+            <span class="label">BEST</span>
+            <b id="finalBest">0 m</b>
+          </div>
+        </div>
+        <button id="retryBtn">TURN THE WHEEL</button>
+        <p class="fine">PRESS R OR SPACE TO RUN AGAIN</p>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

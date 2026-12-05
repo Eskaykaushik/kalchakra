@@ -1,0 +1,1989 @@
+/**
+ * KALCHAKRA — The Wheel of Time
+ *
+ * A three-lane endless village runner. You are the Time Runner, sprinting
+ * down a North Indian street as the afternoon turns to monsoon and dusk.
+ * Collect chakras to charge a Time Slip that slows the wheel — briefly.
+ *
+ * Skeleton scope: lanes, jump, slide, obstacles, chakras, time slip,
+ * escalating speed, era palettes, death + restart, best distance.
+ */
+
+import * as THREE from "three";
+import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
+import { Village } from "./village";
+
+// — tuning ————————————————————————————————————————————————
+
+const LANES = [-2.3, 0, 2.3];
+const START_SPEED = 13;
+const MAX_SPEED = 30;
+const SPEED_GAIN = 0.012;
+const SPAWN_Z = -75;
+const DESPAWN_Z = 10;
+const JUMP_VELOCITY = 8.6;
+const GRAVITY = 24;
+const SLIDE_TIME = 0.72;
+const CHAKRA_GOAL = 8;
+const SLIP_TIME = 2.8;
+const ERA_LENGTH = 400;
+
+type State = "menu" | "running" | "dead";
+
+/** How the runner has to react to clear an obstacle. */
+type CollisionKind = "jump" | "slide" | "dodge";
+
+/** The themed prop that represents a collision kind on the track. */
+type ObstacleVariant =
+  | "sleeping-cow"
+  | "haystack"
+  | "handcart"
+  | "laundry"
+  | "bunting"
+  | "buffalo"
+  | "tractor"
+  | "vendor"
+  | "motorcycle";
+
+// — dom ————————————————————————————————————————————————————
+
+const stage = document.querySelector<HTMLDivElement>("#stage")!;
+const distanceEl = document.querySelector<HTMLSpanElement>("#distance")!;
+const chakraCountEl = document.querySelector<HTMLSpanElement>("#chakraCount")!;
+const bestEl = document.querySelector<HTMLSpanElement>("#best")!;
+const eraEl = document.querySelector<HTMLDivElement>("#era")!;
+const meterFillEl = document.querySelector<HTMLDivElement>("#meterFill")!;
+const slipHintEl = document.querySelector<HTMLSpanElement>("#slipHint")!;
+const overlayEl = document.querySelector<HTMLDivElement>("#overlay")!;
+const gameoverEl = document.querySelector<HTMLDivElement>("#gameover")!;
+const startBtn = document.querySelector<HTMLButtonElement>("#startBtn")!;
+const retryBtn = document.querySelector<HTMLButtonElement>("#retryBtn")!;
+const finalDistanceEl = document.querySelector<HTMLElement>("#finalDistance")!;
+const finalChakrasEl = document.querySelector<HTMLElement>("#finalChakras")!;
+const finalBestEl = document.querySelector<HTMLElement>("#finalBest")!;
+
+// — renderer ——————————————————————————————————————————————
+
+const renderer = new THREE.WebGLRenderer({
+  antialias: true,
+  powerPreference: "high-performance",
+});
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFShadowMap;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+stage.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+
+const camera = new THREE.PerspectiveCamera(
+  60,
+  window.innerWidth / window.innerHeight,
+  0.1,
+  400,
+);
+camera.position.set(0, 4.5, 8.2);
+camera.lookAt(0, 1.4, -12);
+
+// The street, sky, lighting and weather are all owned by the village.
+const village = new Village(scene, renderer, camera);
+
+function makeGlowTexture(): THREE.CanvasTexture {
+  const size = 64;
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const g = canvas.getContext("2d")!;
+  const grad = g.createRadialGradient(32, 32, 2, 32, 32, 30);
+  grad.addColorStop(0, "rgba(255, 240, 200, 1)");
+  grad.addColorStop(0.35, "rgba(255, 170, 70, 0.85)");
+  grad.addColorStop(1, "rgba(255, 120, 20, 0)");
+  g.fillStyle = grad;
+  g.fillRect(0, 0, size, size);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+const glowTex = makeGlowTexture();
+
+const goldMat = new THREE.MeshStandardMaterial({
+  color: 0xd9a441,
+  metalness: 0.85,
+  roughness: 0.32,
+  emissive: 0x3a2200,
+  emissiveIntensity: 0.6,
+});
+
+const chakraMat = new THREE.MeshStandardMaterial({
+  color: 0xffc94d,
+  metalness: 0.9,
+  roughness: 0.25,
+  emissive: 0xff9d1a,
+  emissiveIntensity: 0.85,
+});
+
+const chakraGlowMat = new THREE.SpriteMaterial({
+  map: glowTex,
+  color: 0xffd27a,
+  transparent: true,
+  opacity: 0.55,
+  depthWrite: false,
+  blending: THREE.AdditiveBlending,
+});
+
+// — shared prop geometry ——————————————————————————————————
+
+const unitBox = new THREE.BoxGeometry(1, 1, 1);
+const unitSphere = new THREE.SphereGeometry(1, 14, 10);
+const unitCylinder = new THREE.CylinderGeometry(1, 1, 1, 14);
+const unitCone = new THREE.ConeGeometry(1, 1, 12);
+
+function addBox(
+  parent: THREE.Object3D,
+  mat: THREE.Material,
+  w: number,
+  h: number,
+  d: number,
+  x: number,
+  y: number,
+  z: number,
+  rx = 0,
+  ry = 0,
+  rz = 0,
+): THREE.Mesh {
+  const mesh = new THREE.Mesh(unitBox, mat);
+  mesh.position.set(x, y, z);
+  mesh.scale.set(w, h, d);
+  mesh.rotation.set(rx, ry, rz);
+  mesh.castShadow = true;
+  parent.add(mesh);
+  return mesh;
+}
+
+function addSphere(
+  parent: THREE.Object3D,
+  mat: THREE.Material,
+  rx: number,
+  ry: number,
+  rz: number,
+  x: number,
+  y: number,
+  z: number,
+): THREE.Mesh {
+  const mesh = new THREE.Mesh(unitSphere, mat);
+  mesh.position.set(x, y, z);
+  mesh.scale.set(rx, ry, rz);
+  mesh.castShadow = true;
+  parent.add(mesh);
+  return mesh;
+}
+
+function addCylinder(
+  parent: THREE.Object3D,
+  mat: THREE.Material,
+  radius: number,
+  height: number,
+  x: number,
+  y: number,
+  z: number,
+  rx = 0,
+  rz = 0,
+): THREE.Mesh {
+  const mesh = new THREE.Mesh(unitCylinder, mat);
+  mesh.position.set(x, y, z);
+  mesh.scale.set(radius, height, radius);
+  mesh.rotation.set(rx, 0, rz);
+  mesh.castShadow = true;
+  parent.add(mesh);
+  return mesh;
+}
+
+function addCone(
+  parent: THREE.Object3D,
+  mat: THREE.Material,
+  radius: number,
+  height: number,
+  x: number,
+  y: number,
+  z: number,
+  rx = 0,
+  rz = 0,
+): THREE.Mesh {
+  const mesh = new THREE.Mesh(unitCone, mat);
+  mesh.position.set(x, y, z);
+  mesh.scale.set(radius, height, radius);
+  mesh.rotation.set(rx, 0, rz);
+  mesh.castShadow = true;
+  parent.add(mesh);
+  return mesh;
+}
+
+/**
+ * Collapse a prop's direct child meshes into one mesh per material. Props are
+ * rigid, so this cuts hundreds of draws without changing their silhouette.
+ * Nested groups (animated arm pivots, the cricket bat) are left alone.
+ */
+function mergeDirectMeshes(group: THREE.Group): void {
+  const batches = new Map<
+    THREE.Material,
+    { geometries: THREE.BufferGeometry[]; meshes: THREE.Mesh[] }
+  >();
+
+  for (const child of group.children) {
+    if (!(child as THREE.Mesh).isMesh) continue;
+    const mesh = child as THREE.Mesh;
+    if (Array.isArray(mesh.material)) continue;
+    mesh.updateMatrix();
+    const geometry = mesh.geometry.clone();
+    geometry.applyMatrix4(mesh.matrix);
+    const batch = batches.get(mesh.material);
+    if (batch) {
+      batch.geometries.push(geometry);
+      batch.meshes.push(mesh);
+    } else {
+      batches.set(mesh.material, { geometries: [geometry], meshes: [mesh] });
+    }
+  }
+
+  for (const [material, batch] of batches) {
+    const merged = mergeGeometries(batch.geometries, false);
+    for (const geometry of batch.geometries) geometry.dispose();
+    if (!merged) continue;
+    for (const mesh of batch.meshes) group.remove(mesh);
+    const mesh = new THREE.Mesh(merged, material);
+    mesh.castShadow = true;
+    mesh.userData.ownedGeometry = true;
+    group.add(mesh);
+  }
+}
+
+/** Release the per-spawn merged geometry while leaving shared materials alone. */
+function disposeProp(group: THREE.Group): void {
+  group.traverse((child) => {
+    const mesh = child as THREE.Mesh;
+    if (mesh.isMesh && mesh.userData.ownedGeometry) {
+      mesh.geometry.dispose();
+    }
+  });
+}
+
+// — runners ————————————————————————————————————————————————
+
+type Headgear = "hair" | "turban" | "cap";
+
+interface RunnerStyle {
+  id: string;
+  name: string;
+  role: string;
+  swatch: string;
+  skin: number;
+  tunic: number;
+  pants: number;
+  sash: number;
+  hair: number;
+  headgear: Headgear;
+  headgearColor?: number;
+  scarf?: boolean;
+  bat?: boolean;
+  mustache?: boolean;
+  braid?: boolean;
+}
+
+const RUNNERS: RunnerStyle[] = [
+  {
+    id: "meera",
+    name: "MEERA",
+    role: "teal courier",
+    swatch: "#2a9d8f",
+    skin: 0xb97a52,
+    tunic: 0x0f6f73,
+    pants: 0xe8d9b8,
+    sash: 0xff8f3d,
+    hair: 0x1a1114,
+    headgear: "hair",
+    scarf: true,
+    braid: true,
+  },
+  {
+    id: "arjun",
+    name: "ARJUN",
+    role: "turban pehalwan",
+    swatch: "#f2b93c",
+    skin: 0xa8653c,
+    tunic: 0xc23b2a,
+    pants: 0xf0e3c8,
+    sash: 0xf2b93c,
+    hair: 0x141014,
+    headgear: "turban",
+    headgearColor: 0xf2b93c,
+    mustache: true,
+  },
+  {
+    id: "chotu",
+    name: "CHOTU",
+    role: "gully cricketer",
+    swatch: "#4a7dd6",
+    skin: 0xb97a52,
+    tunic: 0x2f5aa8,
+    pants: 0xf0ede4,
+    sash: 0xf2c230,
+    hair: 0x1a1114,
+    headgear: "cap",
+    headgearColor: 0x2f5aa8,
+    bat: true,
+  },
+];
+
+interface PlayerRig {
+  group: THREE.Group;
+  rig: THREE.Group;
+  leftLeg: THREE.Group;
+  rightLeg: THREE.Group;
+  leftArm: THREE.Group;
+  rightArm: THREE.Group;
+  scarfParts: THREE.Mesh[];
+}
+
+function makePlayer(style: RunnerStyle): PlayerRig {
+  const group = new THREE.Group();
+  const rig = new THREE.Group();
+  group.add(rig);
+
+  const skinMat = new THREE.MeshStandardMaterial({
+    color: style.skin,
+    roughness: 0.8,
+  });
+  const tunicMat = new THREE.MeshStandardMaterial({
+    color: style.tunic,
+    roughness: 0.7,
+  });
+  const pantsMat = new THREE.MeshStandardMaterial({
+    color: style.pants,
+    roughness: 0.9,
+  });
+  const sashMat = new THREE.MeshStandardMaterial({
+    color: style.sash,
+    roughness: 0.6,
+    emissive: new THREE.Color(style.sash).multiplyScalar(0.25),
+    emissiveIntensity: 0.6,
+  });
+  const hairMat = new THREE.MeshStandardMaterial({
+    color: style.hair,
+    roughness: 0.9,
+  });
+
+  const torso = new THREE.Mesh(
+    new THREE.CapsuleGeometry(0.26, 0.5, 6, 12),
+    tunicMat,
+  );
+  torso.position.y = 1.28;
+  torso.castShadow = true;
+  rig.add(torso);
+
+  // Cloth over one shoulder — a small nod to a kurta's drape.
+  addBox(rig, sashMat, 0.13, 0.62, 0.06, -0.13, 1.34, -0.2, 0, 0, -0.34);
+
+  const belt = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.12, 0.34), sashMat);
+  belt.position.y = 0.98;
+  rig.add(belt);
+
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.21, 16, 12), skinMat);
+  head.position.y = 1.88;
+  head.castShadow = true;
+  rig.add(head);
+
+  addSphere(rig, skinMat, 0.055, 0.045, 0.045, 0.2, 1.89, 0);
+  addSphere(rig, skinMat, 0.055, 0.045, 0.045, -0.2, 1.89, 0);
+  addSphere(rig, skinMat, 0.045, 0.055, 0.06, 0, 1.85, -0.2);
+
+  const hairCap = new THREE.Mesh(
+    new THREE.SphereGeometry(
+      0.22,
+      14,
+      10,
+      0,
+      Math.PI * 2,
+      0,
+      Math.PI * 0.55,
+    ),
+    hairMat,
+  );
+  hairCap.position.y = 1.9;
+  rig.add(hairCap);
+
+  if (style.braid) {
+    addCylinder(rig, hairMat, 0.06, 0.17, 0, 1.66, 0.19, 0.12);
+    addCylinder(rig, hairMat, 0.055, 0.17, 0.02, 1.5, 0.22, 0.16);
+    addCylinder(rig, hairMat, 0.048, 0.17, 0.04, 1.34, 0.25, 0.2);
+    addSphere(rig, sashMat, 0.06, 0.045, 0.06, 0.05, 1.25, 0.27);
+  }
+
+  if (style.headgear === "turban") {
+    const turbanMat = new THREE.MeshStandardMaterial({
+      color: style.headgearColor ?? 0xf2b93c,
+      roughness: 0.78,
+    });
+    addCylinder(rig, turbanMat, 0.275, 0.14, 0, 1.96, 0);
+    addSphere(rig, turbanMat, 0.28, 0.2, 0.28, 0, 2.05, 0);
+    addSphere(rig, turbanMat, 0.19, 0.14, 0.19, -0.12, 2.01, 0.04);
+    addSphere(rig, turbanMat, 0.09, 0.09, 0.09, 0.18, 2.02, 0.13);
+    addSphere(rig, goldMat, 0.045, 0.055, 0.045, 0.2, 2.12, 0.13);
+  } else if (style.headgear === "cap") {
+    const capMat = new THREE.MeshStandardMaterial({
+      color: style.headgearColor ?? 0x2f5aa8,
+      roughness: 0.68,
+    });
+    addSphere(rig, capMat, 0.225, 0.13, 0.225, 0, 2.0, 0);
+    addBox(rig, capMat, 0.4, 0.035, 0.2, 0, 1.95, -0.17);
+    addSphere(rig, goldMat, 0.035, 0.035, 0.035, 0, 2.12, 0);
+  }
+
+  if (style.mustache) {
+    addBox(rig, hairMat, 0.1, 0.028, 0.03, -0.06, 1.81, -0.2, 0, 0, 0.22);
+    addBox(rig, hairMat, 0.1, 0.028, 0.03, 0.06, 1.81, -0.2, 0, 0, -0.22);
+  }
+
+  const legGeo = new THREE.CapsuleGeometry(0.085, 0.48, 4, 8);
+  const shoeGeo = new THREE.BoxGeometry(0.17, 0.09, 0.26);
+
+  function makeLeg(side: number) {
+    const pivot = new THREE.Group();
+    pivot.position.set(side * 0.13, 0.8, 0);
+
+    const leg = new THREE.Mesh(legGeo, pantsMat);
+    leg.position.y = -0.33;
+    leg.castShadow = true;
+
+    const shoe = new THREE.Mesh(shoeGeo, hairMat);
+    shoe.position.set(0, -0.64, 0.05);
+    shoe.castShadow = true;
+
+    pivot.add(leg, shoe);
+    rig.add(pivot);
+    return pivot;
+  }
+
+  const leftLeg = makeLeg(-1);
+  const rightLeg = makeLeg(1);
+
+  const armGeo = new THREE.CapsuleGeometry(0.07, 0.4, 4, 8);
+
+  function makeArm(side: number) {
+    const pivot = new THREE.Group();
+    pivot.position.set(side * 0.34, 1.5, 0);
+
+    const arm = new THREE.Mesh(armGeo, tunicMat);
+    arm.position.y = -0.28;
+    arm.castShadow = true;
+
+    const hand = new THREE.Mesh(new THREE.SphereGeometry(0.075, 8, 8), skinMat);
+    hand.position.y = -0.55;
+
+    pivot.add(arm, hand);
+    rig.add(pivot);
+    return pivot;
+  }
+
+  const leftArm = makeArm(-1);
+  const rightArm = makeArm(1);
+
+  if (style.bat) {
+    const batMat = new THREE.MeshStandardMaterial({
+      color: 0xe3c48d,
+      roughness: 0.72,
+    });
+    const bat = new THREE.Group();
+    addCylinder(bat, hairMat, 0.035, 0.32, 0, 0.06, 0);
+    addBox(bat, batMat, 0.13, 0.52, 0.07, 0, -0.34, 0);
+    addBox(bat, sashMat, 0.135, 0.04, 0.075, 0, -0.11, 0);
+    bat.position.set(0.12, -0.5, 0.04);
+    bat.rotation.set(-1.2, 0, -0.22);
+    rightArm.add(bat);
+  }
+
+  // Saffron scarf streaming behind the runner (toward the camera).
+  const scarfParts: THREE.Mesh[] = [];
+  if (style.scarf) {
+    const scarfGeo = new THREE.BoxGeometry(0.5, 0.07, 0.2);
+    for (let i = 0; i < 3; i++) {
+      const part = new THREE.Mesh(scarfGeo, sashMat);
+      part.position.set(0, 1.62 - i * 0.02, 0.16 + i * 0.22);
+      part.scale.x = 1 - i * 0.18;
+      rig.add(part);
+      scarfParts.push(part);
+    }
+  }
+
+  const emblem = new THREE.Mesh(
+    new THREE.TorusGeometry(0.09, 0.025, 6, 16),
+    goldMat,
+  );
+  emblem.position.set(0, 1.33, 0.18);
+  rig.add(emblem);
+
+  return { group, rig, leftLeg, rightLeg, leftArm, rightArm, scarfParts };
+}
+
+let runnerIndex = Math.max(
+  0,
+  RUNNERS.findIndex(
+    (runner) => runner.id === localStorage.getItem("kalchakra.runner"),
+  ),
+);
+let rig = makePlayer(RUNNERS[runnerIndex]);
+scene.add(rig.group);
+
+// Dev shortcut: `?era=2` starts the run in that era (1–3) at its 400 m mark.
+const startEra = (() => {
+  const raw = Number(new URLSearchParams(location.search).get("era"));
+  if (!Number.isFinite(raw) || raw < 1) return 0;
+  return Math.min(village.eras.length - 1, Math.floor(raw) - 1);
+})();
+const startDistance = startEra * ERA_LENGTH;
+village.setEra(startEra, true);
+eraEl.textContent = village.eras[startEra].name;
+
+// — state ————————————————————————————————————————————————
+
+interface Obstacle {
+  mesh: THREE.Group;
+  lane: number;
+  kind: CollisionKind;
+  variant: ObstacleVariant;
+  resolved: boolean;
+}
+
+interface Chakra {
+  mesh: THREE.Mesh;
+  lane: number;
+  collected: boolean;
+}
+
+const obstacles: Obstacle[] = [];
+const chakras: Chakra[] = [];
+
+const player = {
+  lane: 1,
+  x: 0,
+  y: 0,
+  vy: 0,
+  onGround: true,
+  sliding: 0,
+  run: 0,
+};
+
+let state: State = "menu";
+let distance = startDistance;
+let collected = 0;
+let meter = 0;
+let timeSlip = 0;
+let nextSpawnAt = 10;
+let eraIndex = startEra;
+let shake = 0;
+let elapsed = 0;
+let best = Number(localStorage.getItem("kalchakra.best") || 0);
+
+bestEl.textContent = `${best} m`;
+rig.group.position.y = 0;
+
+// — spawning ——————————————————————————————————————————————
+
+// — obstacle materials ————————————————————————————————————
+
+const cowHideMat = new THREE.MeshStandardMaterial({
+  color: 0xf1e6cd,
+  roughness: 0.92,
+});
+const cowSpotMat = new THREE.MeshStandardMaterial({
+  color: 0x6b4830,
+  roughness: 0.94,
+});
+const cowHornMat = new THREE.MeshStandardMaterial({
+  color: 0xe0d0a2,
+  roughness: 0.55,
+});
+const cowPinkMat = new THREE.MeshStandardMaterial({
+  color: 0xcf8a7e,
+  roughness: 0.8,
+});
+const woodMat = new THREE.MeshStandardMaterial({
+  color: 0x9a6535,
+  roughness: 0.82,
+});
+const woodDarkMat = new THREE.MeshStandardMaterial({
+  color: 0x5a3a20,
+  roughness: 0.9,
+});
+const terraMat = new THREE.MeshStandardMaterial({
+  color: 0xbd6138,
+  roughness: 0.86,
+});
+const brassMat = new THREE.MeshStandardMaterial({
+  color: 0xd3a148,
+  metalness: 0.75,
+  roughness: 0.34,
+});
+const sackMat = new THREE.MeshStandardMaterial({
+  color: 0xc7ab74,
+  roughness: 0.95,
+});
+const autoGreenMat = new THREE.MeshStandardMaterial({
+  color: 0x2f8f5b,
+  roughness: 0.6,
+});
+const autoYellowMat = new THREE.MeshStandardMaterial({
+  color: 0xf2c230,
+  roughness: 0.6,
+});
+const tyreMat = new THREE.MeshStandardMaterial({
+  color: 0x17151a,
+  roughness: 0.95,
+});
+const steelMat = new THREE.MeshStandardMaterial({
+  color: 0x9aa2ad,
+  metalness: 0.7,
+  roughness: 0.35,
+});
+const headlightMat = new THREE.MeshStandardMaterial({
+  color: 0xfff3c4,
+  emissive: 0xffd76a,
+  emissiveIntensity: 1.2,
+  roughness: 0.3,
+});
+const sareeMat = new THREE.MeshStandardMaterial({
+  color: 0xc23a7a,
+  roughness: 0.88,
+});
+const saffronClothMat = new THREE.MeshStandardMaterial({
+  color: 0xf07d2a,
+  roughness: 0.86,
+});
+const tealClothMat = new THREE.MeshStandardMaterial({
+  color: 0x29a3a3,
+  roughness: 0.86,
+});
+const marigoldMat = new THREE.MeshStandardMaterial({
+  color: 0xff9f1c,
+  emissive: 0x5a2600,
+  emissiveIntensity: 0.55,
+  roughness: 0.7,
+});
+const leafMat = new THREE.MeshStandardMaterial({
+  color: 0x2f7a3a,
+  roughness: 0.85,
+});
+const tuskMat = new THREE.MeshStandardMaterial({
+  color: 0xf2ead6,
+  roughness: 0.5,
+});
+const bullMat = new THREE.MeshStandardMaterial({
+  color: 0x8c94a8,
+  roughness: 0.88,
+});
+const bullDarkMat = new THREE.MeshStandardMaterial({
+  color: 0x5f6675,
+  roughness: 0.9,
+});
+const hayMat = new THREE.MeshStandardMaterial({
+  color: 0xc7a451,
+  roughness: 0.98,
+});
+const tractorRedMat = new THREE.MeshStandardMaterial({
+  color: 0xa53428,
+  roughness: 0.58,
+  metalness: 0.18,
+});
+const tractorBlueMat = new THREE.MeshStandardMaterial({
+  color: 0x2f4f7a,
+  roughness: 0.62,
+  metalness: 0.2,
+});
+
+// — obstacle builders ——————————————————————————————————————
+
+function addWheel(
+  parent: THREE.Object3D,
+  x: number,
+  y: number,
+  z: number,
+  radius: number,
+  width = 0.12,
+) {
+  addCylinder(parent, woodDarkMat, radius, width, x, y, z, 0, Math.PI / 2);
+  addSphere(parent, brassMat, 0.07, 0.07, 0.07, x, y, z);
+  addBox(parent, woodMat, 0.04, radius * 1.7, 0.04, x, y, z);
+  addBox(parent, woodMat, 0.04, 0.04, radius * 1.7, x, y, z);
+}
+
+function addTyre(
+  parent: THREE.Object3D,
+  x: number,
+  y: number,
+  z: number,
+  radius: number,
+) {
+  addCylinder(parent, tyreMat, radius, 0.14, x, y, z, 0, Math.PI / 2);
+  addCylinder(parent, steelMat, radius * 0.42, 0.15, x, y, z, 0, Math.PI / 2);
+}
+
+function addGarland(
+  parent: THREE.Object3D,
+  x1: number,
+  x2: number,
+  y: number,
+  z: number,
+  sag = 0.08,
+) {
+  const count = Math.max(3, Math.round(Math.abs(x2 - x1) / 0.14));
+  for (let i = 0; i <= count; i++) {
+    const t = i / count;
+    addSphere(
+      parent,
+      marigoldMat,
+      0.05,
+      0.05,
+      0.05,
+      x1 + (x2 - x1) * t,
+      y - Math.sin(t * Math.PI) * sag,
+      z,
+    );
+  }
+}
+
+function buildSleepingCow(): THREE.Group {
+  const g = new THREE.Group();
+
+  addSphere(g, cowHideMat, 0.82, 0.44, 0.52, 0, 0.58, 0);
+  addSphere(g, cowHideMat, 0.32, 0.26, 0.3, 0.3, 0.86, 0);
+  addSphere(g, cowSpotMat, 0.34, 0.24, 0.18, -0.12, 0.76, -0.38);
+
+  for (const x of [-0.5, 0.48]) {
+    for (const z of [-0.34, 0.36]) {
+      addSphere(g, cowHideMat, 0.18, 0.11, 0.22, x, 0.14, z);
+    }
+  }
+
+  addSphere(g, cowHideMat, 0.3, 0.3, 0.3, -0.74, 0.66, 0.14);
+  addSphere(g, cowPinkMat, 0.2, 0.15, 0.14, -0.78, 0.57, 0.38);
+
+  addBox(g, cowHideMat, 0.16, 0.05, 0.1, -0.94, 0.78, 0.2, 0, -0.3, 0.3);
+  addBox(g, cowHideMat, 0.16, 0.05, 0.1, -0.56, 0.8, 0.22, 0, 0.3, -0.2);
+
+  addCone(g, cowHornMat, 0.05, 0.24, -0.86, 0.94, 0.16, 0, 0.5);
+  addCone(g, cowHornMat, 0.05, 0.24, -0.6, 0.95, 0.16, 0, -0.4);
+
+  addBox(g, woodDarkMat, 0.08, 0.02, 0.02, -0.86, 0.7, 0.42, 0, 0, 0.12);
+  addBox(g, woodDarkMat, 0.08, 0.02, 0.02, -0.63, 0.72, 0.41, 0, 0, -0.12);
+
+  addCylinder(g, cowHideMat, 0.035, 0.5, 0.82, 0.42, 0.15, 0, -0.6);
+  addSphere(g, cowSpotMat, 0.07, 0.08, 0.07, 0.96, 0.19, 0.28);
+
+  for (let i = 0; i < 7; i++) {
+    const t = i / 6;
+    addSphere(
+      g,
+      marigoldMat,
+      0.05,
+      0.05,
+      0.05,
+      -0.86 + t * 0.22,
+      0.45 - Math.sin(t * Math.PI) * 0.08,
+      0.2 + Math.sin(t * Math.PI) * 0.16,
+    );
+  }
+
+  return g;
+}
+
+function buildHandcart(): THREE.Group {
+  const g = new THREE.Group();
+
+  addWheel(g, -0.72, 0.34, 0, 0.32);
+  addWheel(g, 0.72, 0.34, 0, 0.32);
+
+  addBox(g, woodMat, 1.5, 0.16, 0.78, 0, 0.7, 0);
+  addBox(g, woodDarkMat, 1.5, 0.12, 0.06, 0, 0.85, 0.36);
+  addBox(g, woodDarkMat, 1.5, 0.12, 0.06, 0, 0.85, -0.36);
+
+  addCylinder(g, woodDarkMat, 0.045, 0.95, -0.45, 0.98, 0.62, 0.85);
+  addCylinder(g, woodDarkMat, 0.045, 0.95, 0.45, 0.98, 0.62, 0.85);
+
+  addSphere(g, terraMat, 0.28, 0.3, 0.28, -0.34, 1.02, 0.02);
+  addCylinder(g, terraMat, 0.12, 0.14, -0.34, 1.29, 0.02);
+  addCylinder(g, terraMat, 0.19, 0.05, -0.34, 1.37, 0.02);
+
+  addSphere(g, terraMat, 0.22, 0.24, 0.22, 0.3, 1.0, -0.05);
+  addCylinder(g, terraMat, 0.1, 0.11, 0.3, 1.21, -0.05);
+
+  addSphere(g, sackMat, 0.24, 0.19, 0.2, 0.5, 0.93, 0.18);
+
+  for (let i = 0; i < 4; i++) {
+    addSphere(
+      g,
+      marigoldMat,
+      0.045,
+      0.045,
+      0.045,
+      -0.34,
+      1.44,
+      0.02 + i * 0.05,
+    );
+  }
+
+  return g;
+}
+
+function buildHaystack(): THREE.Group {
+  const g = new THREE.Group();
+
+  addSphere(g, hayMat, 1.0, 0.56, 0.72, 0, 0.54, 0);
+  addSphere(g, hayMat, 0.72, 0.42, 0.52, 0.42, 0.92, 0.06);
+  addSphere(g, hayMat, 0.56, 0.34, 0.46, -0.56, 0.82, -0.04);
+  addSphere(g, sackMat, 0.26, 0.18, 0.22, 0.08, 1.14, 0.12);
+
+  for (let i = 0; i < 18; i++) {
+    const a = (i / 18) * Math.PI * 2;
+    addCone(
+      g,
+      hayMat,
+      0.035 + Math.random() * 0.03,
+      0.24 + Math.random() * 0.28,
+      Math.cos(a) * (0.72 + Math.random() * 0.35),
+      0.32 + Math.random() * 0.55,
+      Math.sin(a) * (0.48 + Math.random() * 0.3),
+      Math.random() * 0.9 - 0.45,
+      Math.random() * 0.9 - 0.45,
+    );
+  }
+
+  addCylinder(g, woodDarkMat, 0.035, 1.9, 0, 0.68, 0.55, 0, Math.PI / 2);
+  addCylinder(g, woodDarkMat, 0.035, 0.8, 0.86, 0.35, 0.55);
+  addCylinder(g, woodDarkMat, 0.035, 0.8, -0.86, 0.35, 0.55);
+
+  return g;
+}
+
+function buildLaundry(): THREE.Group {
+  const g = new THREE.Group();
+
+  for (const side of [-1, 1]) {
+    addCylinder(g, woodMat, 0.055, 2.0, side * 0.95, 1.0, 0);
+    addSphere(g, brassMat, 0.06, 0.06, 0.06, side * 0.95, 2.02, 0);
+  }
+
+  addCylinder(g, woodDarkMat, 0.018, 1.94, 0, 1.78, 0, 0, Math.PI / 2);
+
+  const cloths = [
+    { mat: sareeMat, x: -0.56, w: 0.36, h: 0.5 },
+    { mat: saffronClothMat, x: 0, w: 0.42, h: 0.58 },
+    { mat: tealClothMat, x: 0.56, w: 0.34, h: 0.44 },
+  ];
+
+  for (const cloth of cloths) {
+    addBox(g, cloth.mat, cloth.w, cloth.h, 0.035, cloth.x, 1.52, 0);
+    addBox(
+      g,
+      goldMat,
+      0.03,
+      cloth.h,
+      0.045,
+      cloth.x - cloth.w / 2 + 0.02,
+      1.52,
+      0,
+    );
+    addBox(
+      g,
+      woodDarkMat,
+      0.035,
+      0.09,
+      0.05,
+      cloth.x - cloth.w * 0.3,
+      1.77,
+      0.01,
+    );
+    addBox(
+      g,
+      woodDarkMat,
+      0.035,
+      0.09,
+      0.05,
+      cloth.x + cloth.w * 0.3,
+      1.77,
+      0.01,
+    );
+  }
+
+  return g;
+}
+
+function buildBunting(): THREE.Group {
+  const g = new THREE.Group();
+
+  for (const side of [-1, 1]) {
+    addCylinder(g, woodMat, 0.055, 2.0, side * 0.95, 1.0, 0);
+    addSphere(g, brassMat, 0.065, 0.065, 0.065, side * 0.95, 2.02, 0);
+  }
+
+  addCylinder(g, woodDarkMat, 0.018, 1.94, 0, 1.78, 0, 0, Math.PI / 2);
+  addGarland(g, -0.88, 0.88, 1.72, 0.02, 0.1);
+
+  const leafXs = [-0.62, -0.31, 0, 0.31, 0.62];
+  for (let i = 0; i < leafXs.length; i++) {
+    addCone(
+      g,
+      leafMat,
+      0.07,
+      0.24,
+      leafXs[i],
+      1.58,
+      0.02,
+      Math.PI,
+      0.08 * (i % 2 === 0 ? 1 : -1),
+    );
+    addCone(
+      g,
+      i % 2 === 0 ? saffronClothMat : sareeMat,
+      0.05,
+      0.16,
+      leafXs[i] + 0.13,
+      1.55,
+      0.03,
+      Math.PI,
+    );
+  }
+
+  return g;
+}
+
+function buildTractor(): THREE.Group {
+  const g = new THREE.Group();
+
+  // Big rear wheels and small front wheels, angled slightly toward the runner.
+  addTyre(g, -0.78, 0.58, -0.34, 0.56);
+  addTyre(g, 0.78, 0.58, -0.34, 0.56);
+  addTyre(g, -0.62, 0.31, 0.72, 0.31);
+  addTyre(g, 0.62, 0.31, 0.72, 0.31);
+
+  addBox(g, tractorRedMat, 1.5, 0.5, 1.55, 0, 0.78, 0.02);
+  addBox(g, tractorRedMat, 1.2, 0.6, 0.62, 0, 1.02, 0.86);
+  addBox(g, tractorBlueMat, 1.1, 0.36, 1.12, 0, 1.16, -0.34);
+  addBox(g, woodDarkMat, 0.74, 0.12, 0.48, 0, 1.35, -0.44);
+  addBox(g, woodDarkMat, 0.74, 0.44, 0.1, 0, 1.58, -0.66);
+
+  addBox(g, tractorRedMat, 1.4, 0.18, 0.95, 0, 1.62, -0.16);
+  for (const x of [-0.62, 0.62]) {
+    addCylinder(g, tractorBlueMat, 0.045, 0.75, x, 1.36, 0.5);
+  }
+  addBox(g, tractorBlueMat, 1.45, 0.08, 0.95, 0, 1.75, -0.02);
+
+  addCylinder(g, steelMat, 0.055, 0.95, 0.52, 1.52, 0.66);
+  addCylinder(g, steelMat, 0.08, 0.16, 0.52, 2.02, 0.66);
+  addSphere(g, headlightMat, 0.09, 0.09, 0.055, -0.38, 0.84, 1.09);
+  addSphere(g, headlightMat, 0.09, 0.09, 0.055, 0.38, 0.84, 1.09);
+  addCylinder(g, steelMat, 0.035, 0.7, 0.45, 1.44, 0.48, 0.9);
+
+  for (let i = 0; i < 4; i++) {
+    addSphere(
+      g,
+      [terraMat, sackMat, leafMat, marigoldMat][i],
+      0.16,
+      0.14,
+      0.16,
+      -0.4 + i * 0.26,
+      1.72,
+      -0.18,
+    );
+  }
+
+  return g;
+}
+
+function buildBuffalo(): THREE.Group {
+  const g = new THREE.Group();
+
+  addSphere(g, bullMat, 0.5, 0.46, 0.82, 0, 1.02, 0);
+  addSphere(g, bullDarkMat, 0.36, 0.34, 0.32, 0, 1.12, 0.72);
+  addSphere(g, bullDarkMat, 0.24, 0.2, 0.18, 0, 0.96, 0.98);
+
+  for (const x of [-0.27, 0.27]) {
+    for (const z of [-0.5, 0.46]) {
+      addCylinder(g, bullDarkMat, 0.075, 0.76, x, 0.38, z);
+      addSphere(g, bullDarkMat, 0.09, 0.05, 0.1, x, 0.04, z);
+    }
+  }
+
+  addCone(g, tuskMat, 0.06, 0.42, -0.28, 1.34, 0.68, 0, 1.4);
+  addCone(g, tuskMat, 0.06, 0.42, 0.28, 1.34, 0.68, 0, -1.4);
+  addCone(g, bullDarkMat, 0.09, 0.2, -0.42, 1.22, 0.66, 0, 1.2);
+  addCone(g, bullDarkMat, 0.09, 0.2, 0.42, 1.22, 0.66, 0, -1.2);
+
+  addSphere(g, woodDarkMat, 0.045, 0.045, 0.04, -0.14, 1.16, 0.99);
+  addSphere(g, woodDarkMat, 0.045, 0.045, 0.04, 0.14, 1.16, 0.99);
+
+  addCylinder(g, bullDarkMat, 0.04, 0.72, 0, 0.92, -0.8, 0.7);
+  addSphere(g, bullDarkMat, 0.08, 0.09, 0.08, 0, 0.58, -0.98);
+
+  addGarland(g, -0.38, 0.38, 1.0, 0.86, 0.12);
+
+  return g;
+}
+
+function buildVendor(): THREE.Group {
+  const g = new THREE.Group();
+
+  // A fruit cart pushed across the lane.
+  addWheel(g, -0.64, 0.33, 0.04, 0.3);
+  addWheel(g, 0.64, 0.33, 0.04, 0.3);
+  addBox(g, woodMat, 1.38, 0.16, 0.74, 0, 0.7, 0);
+  addBox(g, woodDarkMat, 1.38, 0.11, 0.07, 0, 0.84, 0.34);
+  addBox(g, woodDarkMat, 1.38, 0.11, 0.07, 0, 0.84, -0.34);
+
+  for (let i = 0; i < 14; i++) {
+    addSphere(
+      g,
+      [terraMat, sackMat, leafMat, marigoldMat, brassMat][i % 5],
+      0.07 + (i % 3) * 0.02,
+      0.06 + (i % 3) * 0.02,
+      0.07 + (i % 3) * 0.02,
+      -0.5 + (i % 5) * 0.24,
+      0.89,
+      -0.2 + ((i / 5) | 0) * 0.18,
+    );
+  }
+
+  // Umbrella.
+  addCylinder(g, steelMat, 0.025, 1.7, 0.42, 1.42, -0.06);
+  addCone(g, sareeMat, 0.86, 0.3, 0.42, 2.26, -0.06);
+  addCylinder(g, brassMat, 0.035, 0.12, 0.42, 2.42, -0.06);
+
+  // The vendor himself, moustache and all.
+  addBox(g, whiteClothMat, 0.19, 0.72, 0.2, 0.9, 0.36, -0.18);
+  addBox(g, whiteClothMat, 0.19, 0.72, 0.2, 1.22, 0.36, -0.18);
+  addBox(g, saffronClothMat, 0.52, 0.66, 0.3, 1.06, 1.04, -0.18);
+  addSphere(g, terraMat, 0.2, 0.22, 0.2, 1.06, 1.56, -0.18);
+  addSphere(g, cowPinkMat, 0.09, 0.05, 0.04, 0.94, 1.48, -0.05);
+  addSphere(g, cowPinkMat, 0.09, 0.05, 0.04, 1.18, 1.48, -0.05);
+  addCylinder(g, terraMat, 0.055, 0.56, 0.78, 1.04, -0.18, 0.5);
+  addCylinder(g, terraMat, 0.055, 0.56, 1.34, 1.04, -0.18, -0.5);
+
+  return g;
+}
+
+function buildMotorcycle(): THREE.Group {
+  const g = new THREE.Group();
+
+  for (const z of [-0.56, 0.56]) {
+    addTyre(g, 0, 0.34, z, 0.3);
+    addCylinder(g, steelMat, 0.06, 0.12, 0, 0.34, z, 0, Math.PI / 2);
+  }
+
+  addBox(g, autoGreenMat, 0.3, 0.34, 1.02, 0, 0.62, 0);
+  addBox(g, tractorRedMat, 0.36, 0.28, 0.48, 0, 0.88, 0.14);
+  addBox(g, woodDarkMat, 0.28, 0.11, 0.46, 0, 0.9, -0.24);
+  addBox(g, steelMat, 0.42, 0.22, 0.34, 0, 0.78, -0.4);
+  addSphere(g, headlightMat, 0.1, 0.1, 0.06, 0, 0.82, 0.64);
+  addCylinder(g, steelMat, 0.025, 0.74, 0, 1.04, 0.45, 0, Math.PI / 2);
+  for (const x of [-0.33, 0.33]) {
+    addSphere(g, steelMat, 0.055, 0.035, 0.02, x, 1.07, 0.45);
+  }
+  addCylinder(g, steelMat, 0.04, 0.86, -0.17, 0.36, -0.02, Math.PI / 2);
+  addCylinder(g, tyreMat, 0.11, 0.2, -0.17, 0.36, -0.02, 0, Math.PI / 2);
+  addCylinder(g, steelMat, 0.025, 0.42, -0.24, 0.24, 0.48, 0, 0.55);
+  addBox(g, autoYellowMat, 0.3, 0.16, 0.22, 0, 0.84, 0.38);
+
+  return g;
+}
+
+const JUMP_VARIANTS: ObstacleVariant[] = [
+  "sleeping-cow",
+  "haystack",
+  "handcart",
+];
+const SLIDE_VARIANTS: ObstacleVariant[] = ["laundry", "bunting"];
+const DODGE_VARIANTS: ObstacleVariant[] = [
+  "buffalo",
+  "tractor",
+  "vendor",
+  "motorcycle",
+];
+
+const OBSTACLE_BUILDERS: Record<ObstacleVariant, () => THREE.Group> = {
+  "sleeping-cow": buildSleepingCow,
+  haystack: buildHaystack,
+  handcart: buildHandcart,
+  laundry: buildLaundry,
+  bunting: buildBunting,
+  buffalo: buildBuffalo,
+  tractor: buildTractor,
+  vendor: buildVendor,
+  motorcycle: buildMotorcycle,
+};
+
+function kindForVariant(variant: ObstacleVariant): CollisionKind {
+  if (JUMP_VARIANTS.includes(variant)) return "jump";
+  if (SLIDE_VARIANTS.includes(variant)) return "slide";
+  return "dodge";
+}
+
+function pickVariant(kind: CollisionKind): ObstacleVariant {
+  const pool =
+    kind === "jump"
+      ? JUMP_VARIANTS
+      : kind === "slide"
+        ? SLIDE_VARIANTS
+        : DODGE_VARIANTS;
+  return pool[Math.floor(Math.random() * pool.length)];
+}
+
+const chakraGeo = new THREE.TorusGeometry(0.34, 0.11, 8, 20);
+
+function spawnObstacle(
+  kind: CollisionKind,
+  lane: number,
+  variant: ObstacleVariant = pickVariant(kind),
+  z = SPAWN_Z,
+) {
+  const group = OBSTACLE_BUILDERS[variant]();
+  mergeDirectMeshes(group);
+  group.position.set(LANES[lane], 0, z);
+  scene.add(group);
+  obstacles.push({ mesh: group, lane, kind, variant, resolved: false });
+}
+
+function spawnChakraLine(lane: number, startZ: number, count: number) {
+  for (let i = 0; i < count; i++) {
+    const mesh = new THREE.Mesh(chakraGeo, chakraMat);
+    mesh.position.set(LANES[lane], 1.05, startZ - i * 2.2);
+
+    const halo = new THREE.Sprite(chakraGlowMat);
+    halo.scale.set(1.5, 1.5, 1);
+    mesh.add(halo);
+
+    scene.add(mesh);
+    chakras.push({ mesh, lane, collected: false });
+  }
+}
+
+function spawnRow() {
+  const lanes = [0, 1, 2];
+  for (let i = lanes.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [lanes[i], lanes[j]] = [lanes[j], lanes[i]];
+  }
+
+  const count = Math.random() < 0.62 ? 1 : 2;
+  const blocked: number[] = [];
+
+  for (let i = 0; i < count; i++) {
+    const lane = lanes[i];
+    blocked.push(lane);
+    const roll = Math.random();
+    const kind: CollisionKind =
+      roll < 0.45 ? "jump" : roll < 0.72 ? "slide" : "dodge";
+    spawnObstacle(kind, lane);
+  }
+
+  const free = lanes.filter((lane) => !blocked.includes(lane));
+  if (free.length > 0 && Math.random() < 0.85) {
+    const lane = free[Math.floor(Math.random() * free.length)];
+    spawnChakraLine(lane, SPAWN_Z - 6 + Math.random() * 6, 5);
+  }
+}
+
+// — sideline crowd ————————————————————————————————————————
+
+const whiteClothMat = new THREE.MeshStandardMaterial({
+  color: 0xf4ead6,
+  roughness: 0.9,
+});
+const whiteHairMat = new THREE.MeshStandardMaterial({
+  color: 0xe6e0d6,
+  roughness: 0.95,
+});
+const bystanderHairMat = new THREE.MeshStandardMaterial({
+  color: 0x1a1210,
+  roughness: 0.92,
+});
+const rudrakMat = new THREE.MeshStandardMaterial({
+  color: 0x6b3a24,
+  roughness: 0.8,
+});
+const bindiMat = new THREE.MeshStandardMaterial({
+  color: 0xc4232f,
+  roughness: 0.6,
+});
+const drumHeadMat = new THREE.MeshStandardMaterial({
+  color: 0xd9b98c,
+  roughness: 0.85,
+});
+
+interface BystanderRig {
+  group: THREE.Group;
+  arms: THREE.Group[];
+}
+
+function makeBystanderBase(
+  skinColor: number,
+  topColor: number,
+  bottomColor: number,
+): BystanderRig {
+  const group = new THREE.Group();
+  const skinMat = new THREE.MeshStandardMaterial({
+    color: skinColor,
+    roughness: 0.85,
+  });
+  const topMat = new THREE.MeshStandardMaterial({
+    color: topColor,
+    roughness: 0.88,
+  });
+  const bottomMat = new THREE.MeshStandardMaterial({
+    color: bottomColor,
+    roughness: 0.9,
+  });
+
+  addBox(group, bottomMat, 0.18, 0.7, 0.2, -0.12, 0.35, 0);
+  addBox(group, bottomMat, 0.18, 0.7, 0.2, 0.12, 0.35, 0);
+  addBox(group, topMat, 0.44, 0.62, 0.28, 0, 0.98, 0);
+  addSphere(group, skinMat, 0.19, 0.2, 0.19, 0, 1.43, 0);
+  addSphere(group, skinMat, 0.05, 0.045, 0.05, 0, 1.42, -0.18);
+
+  const arms: THREE.Group[] = [];
+  for (const side of [-1, 1]) {
+    const pivot = new THREE.Group();
+    pivot.position.set(side * 0.27, 1.24, 0);
+    pivot.userData.side = side;
+    pivot.userData.baseX = 0;
+
+    addCylinder(pivot, topMat, 0.055, 0.5, 0, -0.25, 0);
+    addSphere(pivot, skinMat, 0.07, 0.07, 0.07, 0, -0.52, 0);
+
+    group.add(pivot);
+    arms.push(pivot);
+  }
+
+  return { group, arms };
+}
+
+function buildChaiwala(): BystanderRig {
+  const b = makeBystanderBase(0xb97a52, 0xe07a2a, 0xe8d9b8);
+
+  addCylinder(b.group, whiteClothMat, 0.19, 0.1, 0, 1.62, 0);
+  addBox(b.group, whiteClothMat, 0.34, 0.05, 0.34, 0, 1.68, 0);
+  addBox(b.group, bystanderHairMat, 0.09, 0.025, 0.02, -0.05, 1.36, -0.18);
+  addBox(b.group, bystanderHairMat, 0.09, 0.025, 0.02, 0.05, 1.36, -0.18);
+
+  addBox(b.group, steelMat, 0.36, 0.025, 0.26, 0.3, 0.74, -0.38);
+  addSphere(b.group, steelMat, 0.1, 0.11, 0.1, 0.3, 0.85, -0.38);
+  addCylinder(b.group, steelMat, 0.06, 0.1, 0.3, 0.97, -0.38);
+  addCone(b.group, steelMat, 0.035, 0.2, 0.42, 0.9, -0.38, 0, -1.0);
+  addCylinder(b.group, whiteClothMat, 0.03, 0.05, 0.19, 0.79, -0.35);
+  addCylinder(b.group, whiteClothMat, 0.03, 0.05, 0.41, 0.79, -0.35);
+
+  b.arms[1].userData.baseX = 1.1;
+  b.arms[0].userData.baseX = -0.1;
+
+  return b;
+}
+
+function buildSadhu(): BystanderRig {
+  const b = makeBystanderBase(0xa8653c, 0xa8653c, 0xd97b23);
+
+  addBox(b.group, saffronClothMat, 0.5, 0.28, 0.32, 0, 0.82, 0);
+  addBox(
+    b.group,
+    saffronClothMat,
+    0.2,
+    0.78,
+    0.32,
+    -0.04,
+    1.03,
+    0,
+    0,
+    0,
+    0.55,
+  );
+
+  addCone(b.group, whiteHairMat, 0.13, 0.36, 0, 1.24, -0.12, Math.PI);
+  addSphere(b.group, whiteHairMat, 0.13, 0.16, 0.13, 0, 1.65, 0.1);
+  addSphere(b.group, whiteHairMat, 0.11, 0.1, 0.11, -0.18, 1.5, -0.08);
+  addSphere(b.group, whiteHairMat, 0.11, 0.1, 0.11, 0.18, 1.5, -0.08);
+
+  for (let i = 0; i < 6; i++) {
+    addSphere(
+      b.group,
+      rudrakMat,
+      0.035,
+      0.035,
+      0.035,
+      -0.16 + i * 0.064,
+      1.19,
+      -0.16,
+    );
+  }
+
+  addCylinder(b.group, woodMat, 0.028, 1.9, 0.42, 0.95, 0);
+  addCylinder(b.group, brassMat, 0.05, 0.05, 0.42, 1.92, 0);
+  addCone(b.group, brassMat, 0.035, 0.18, 0.42, 2.01, 0);
+  addCone(b.group, brassMat, 0.03, 0.13, 0.34, 1.97, 0, 0, 0.5);
+  addCone(b.group, brassMat, 0.03, 0.13, 0.5, 1.97, 0, 0, -0.5);
+
+  b.arms[1].userData.baseX = 0.5;
+
+  return b;
+}
+
+function buildSariWoman(): BystanderRig {
+  const b = makeBystanderBase(0xb97a52, sareeMat.color.getHex(), 0xe8d9b8);
+
+  addCylinder(b.group, sareeMat, 0.3, 0.72, 0, 0.38, 0);
+  addBox(b.group, sareeMat, 0.34, 0.72, 0.34, 0, 0.84, 0);
+  addBox(
+    b.group,
+    sareeMat,
+    0.2,
+    0.76,
+    0.32,
+    0.11,
+    1.08,
+    0.02,
+    0,
+    0,
+    -0.52,
+  );
+  addBox(
+    b.group,
+    goldMat,
+    0.05,
+    0.76,
+    0.34,
+    0.18,
+    1.08,
+    0.02,
+    0,
+    0,
+    -0.52,
+  );
+
+  addCylinder(b.group, bystanderHairMat, 0.06, 0.2, 0, 1.56, 0.12);
+  addCylinder(b.group, bystanderHairMat, 0.055, 0.2, 0.02, 1.4, 0.15);
+  addCylinder(b.group, bystanderHairMat, 0.05, 0.2, 0.03, 1.24, 0.18);
+  addSphere(b.group, goldMat, 0.05, 0.04, 0.05, 0.04, 1.15, 0.2);
+
+  addSphere(b.group, bindiMat, 0.027, 0.03, 0.02, 0, 1.49, -0.185);
+  addSphere(b.group, goldMat, 0.03, 0.03, 0.03, -0.19, 1.43, -0.02);
+  addSphere(b.group, goldMat, 0.03, 0.03, 0.03, 0.19, 1.43, -0.02);
+
+  for (let i = 0; i < 5; i++) {
+    addSphere(
+      b.group,
+      goldMat,
+      0.028,
+      0.028,
+      0.028,
+      -0.12 + i * 0.06,
+      1.2,
+      -0.16,
+    );
+  }
+
+  return b;
+}
+
+function buildDholPlayer(): BystanderRig {
+  const b = makeBystanderBase(0xb97a52, whiteClothMat.color.getHex(), 0xf4ead6);
+
+  addBox(
+    b.group,
+    saffronClothMat,
+    0.12,
+    0.72,
+    0.3,
+    -0.08,
+    1.0,
+    0.02,
+    0,
+    0,
+    0.5,
+  );
+
+  addCylinder(b.group, woodMat, 0.27, 0.46, 0, 1.0, -0.28, 0, Math.PI / 2);
+  addCylinder(b.group, drumHeadMat, 0.25, 0.02, -0.24, 1.0, -0.28, 0, Math.PI / 2);
+  addCylinder(b.group, drumHeadMat, 0.25, 0.02, 0.24, 1.0, -0.28, 0, Math.PI / 2);
+  addBox(b.group, goldMat, 0.48, 0.035, 0.06, 0, 1.0, -0.28);
+
+  for (const arm of b.arms) {
+    arm.userData.baseX = 0.75;
+    addCylinder(arm, woodMat, 0.014, 0.4, 0, -0.58, -0.06, -0.35);
+  }
+
+  return b;
+}
+
+function buildCricketKid(): BystanderRig {
+  const b = makeBystanderBase(0xb97a52, 0x2f5aa8, 0xf0ede4);
+
+  const capMat = new THREE.MeshStandardMaterial({
+    color: 0x2f5aa8,
+    roughness: 0.68,
+  });
+  addSphere(b.group, capMat, 0.2, 0.11, 0.2, 0, 1.58, 0);
+  addBox(b.group, capMat, 0.34, 0.03, 0.18, 0, 1.54, -0.15);
+
+  const bat = new THREE.Group();
+  addCylinder(bat, bystanderHairMat, 0.03, 0.26, 0, 0.05, 0);
+  addBox(bat, woodMat, 0.11, 0.42, 0.06, 0, -0.28, 0);
+  bat.position.set(0.1, -0.46, 0.03);
+  bat.rotation.set(-1.15, 0, -0.2);
+  b.arms[1].add(bat);
+  b.arms[1].userData.baseX = -0.35;
+
+  b.group.scale.setScalar(0.82);
+
+  return b;
+}
+
+type BystanderKind = "chaiwala" | "sadhu" | "sari" | "dhol" | "cricket";
+
+const BYSTANDER_BUILDERS: Record<BystanderKind, () => BystanderRig> = {
+  chaiwala: buildChaiwala,
+  sadhu: buildSadhu,
+  sari: buildSariWoman,
+  dhol: buildDholPlayer,
+  cricket: buildCricketKid,
+};
+
+interface Spectator {
+  group: THREE.Group;
+  arms: THREE.Group[];
+  phase: number;
+}
+
+const spectators: Spectator[] = [];
+const SIDELINE_LOOP = 150;
+
+const SIDELINE_PLAN: { kind: BystanderKind; side: number; z: number }[] = [
+  { kind: "chaiwala", side: -1, z: 2 },
+  { kind: "sari", side: 1, z: -14 },
+  { kind: "sadhu", side: -1, z: -30 },
+  { kind: "cricket", side: 1, z: -48 },
+  { kind: "dhol", side: -1, z: -64 },
+  { kind: "chaiwala", side: 1, z: -82 },
+  { kind: "sari", side: -1, z: -100 },
+  { kind: "sadhu", side: 1, z: -118 },
+  { kind: "cricket", side: -1, z: -136 },
+];
+
+for (let i = 0; i < SIDELINE_PLAN.length; i++) {
+  const plan = SIDELINE_PLAN[i];
+  const bystander = BYSTANDER_BUILDERS[plan.kind]();
+  mergeDirectMeshes(bystander.group);
+  for (const arm of bystander.arms) mergeDirectMeshes(arm);
+  bystander.group.position.set(plan.side * 5.05, 0, plan.z);
+  bystander.group.rotation.y = plan.side < 0 ? -Math.PI / 2 : Math.PI / 2;
+  scene.add(bystander.group);
+  spectators.push({
+    group: bystander.group,
+    arms: bystander.arms,
+    phase: i * 1.7,
+  });
+}
+
+function updateSpectators(move: number) {
+  for (const s of spectators) {
+    s.group.position.z += move;
+    if (s.group.position.z > 14) {
+      s.group.position.z -= SIDELINE_LOOP;
+    }
+
+    const t = elapsed * 2.1 + s.phase;
+    s.group.position.y = Math.abs(Math.sin(t * 0.8)) * 0.045;
+
+    for (const arm of s.arms) {
+      const side = arm.userData.side as number;
+      const baseX = (arm.userData.baseX as number) ?? 0;
+      arm.rotation.x = baseX + Math.sin(t + side) * 0.07;
+      arm.rotation.z =
+        side * (0.08 + (Math.sin(t * 1.3 + side) * 0.5 + 0.5) * 0.3);
+    }
+  }
+}
+
+// — actions ——————————————————————————————————————————————
+
+function moveLane(dir: number) {
+  player.lane = Math.max(0, Math.min(2, player.lane + dir));
+}
+
+function jump() {
+  if (!player.onGround) return;
+  player.sliding = 0;
+  player.vy = JUMP_VELOCITY;
+  player.onGround = false;
+}
+
+function slide() {
+  if (!player.onGround) {
+    player.vy = Math.min(player.vy, -10);
+    return;
+  }
+  player.sliding = SLIDE_TIME;
+}
+
+function activateSlip() {
+  if (meter < CHAKRA_GOAL || timeSlip > 0 || state !== "running") return;
+  meter = 0;
+  timeSlip = SLIP_TIME;
+  document.body.classList.add("timeslip");
+  updateHud();
+}
+
+function die() {
+  if (state !== "running") return;
+
+  state = "dead";
+  timeSlip = 0;
+  document.body.classList.remove("timeslip");
+  shake = 0.55;
+
+  best = Math.max(best, Math.floor(distance));
+  localStorage.setItem("kalchakra.best", String(best));
+  bestEl.textContent = `${best} m`;
+
+  finalDistanceEl.textContent = `${Math.floor(distance)} m`;
+  finalChakrasEl.textContent = String(collected);
+  finalBestEl.textContent = `${best} m`;
+  gameoverEl.classList.remove("hidden");
+}
+
+function resetRun() {
+  for (const o of obstacles) {
+    scene.remove(o.mesh);
+    disposeProp(o.mesh);
+  }
+  obstacles.length = 0;
+  for (const c of chakras) scene.remove(c.mesh);
+  chakras.length = 0;
+
+  distance = startDistance;
+  collected = 0;
+  meter = 0;
+  timeSlip = 0;
+  nextSpawnAt = distance + 10;
+  shake = 0;
+
+  player.lane = 1;
+  player.x = 0;
+  player.y = 0;
+  player.vy = 0;
+  player.onGround = true;
+  player.sliding = 0;
+  player.run = 0;
+
+  eraIndex = startEra;
+  eraEl.textContent = village.eras[eraIndex].name;
+  village.setEra(eraIndex, true);
+  document.body.classList.remove("timeslip");
+  overlayEl.classList.add("hidden");
+  gameoverEl.classList.add("hidden");
+
+  state = "running";
+  updateHud();
+}
+
+function startRun() {
+  resetRun();
+}
+
+// — update ————————————————————————————————————————————————
+
+function animatePlayer(dt: number) {
+  const sliding = player.sliding > 0;
+  const targetScaleY = sliding ? 0.55 : 1;
+  rig.rig.scale.y += (targetScaleY - rig.rig.scale.y) * Math.min(1, dt * 18);
+
+  const targetLean = sliding ? -0.5 : 0;
+  rig.rig.rotation.x +=
+    (targetLean - rig.rig.rotation.x) * Math.min(1, dt * 14);
+
+  rig.rig.position.y =
+    player.onGround && !sliding ? Math.abs(Math.sin(player.run)) * 0.055 : 0;
+
+  if (!player.onGround) {
+    rig.leftLeg.rotation.x = -0.9;
+    rig.rightLeg.rotation.x = 0.4;
+    rig.leftArm.rotation.x = -0.5;
+    rig.rightArm.rotation.x = -0.7;
+  } else if (sliding) {
+    rig.leftLeg.rotation.x = -0.6;
+    rig.rightLeg.rotation.x = 0.3;
+    rig.leftArm.rotation.x = 0.5;
+    rig.rightArm.rotation.x = 0.6;
+  } else {
+    const swing = Math.sin(player.run) * 0.85;
+    rig.leftLeg.rotation.x = swing;
+    rig.rightLeg.rotation.x = -swing;
+    rig.leftArm.rotation.x = -swing * 0.75;
+    rig.rightArm.rotation.x = swing * 0.75;
+  }
+
+  rig.scarfParts.forEach((part, i) => {
+    part.rotation.z = Math.sin(player.run * 0.8 + i * 0.8) * 0.14;
+  });
+}
+
+function updatePlayer(dt: number) {
+  const speed = Math.min(MAX_SPEED, START_SPEED + distance * SPEED_GAIN);
+  player.run += dt * (6 + speed * 0.22);
+
+  const targetX = LANES[player.lane];
+  player.x += (targetX - player.x) * Math.min(1, dt * 14);
+
+  if (!player.onGround) {
+    player.vy -= GRAVITY * dt;
+    player.y = Math.max(0, player.y + player.vy * dt);
+    if (player.y === 0) {
+      player.onGround = true;
+      player.vy = 0;
+    }
+  }
+
+  player.sliding = Math.max(0, player.sliding - dt);
+
+  rig.group.position.set(player.x, player.y, 0);
+  animatePlayer(dt);
+}
+
+function updateObstacles(move: number) {
+  for (let i = obstacles.length - 1; i >= 0; i--) {
+    const o = obstacles[i];
+    const prev = o.mesh.position.z;
+    o.mesh.position.z += move;
+    const z = o.mesh.position.z;
+
+    if (!o.resolved && z > -1.1 && prev < 1.1) {
+      o.resolved = true;
+      if (o.lane === player.lane) {
+        const safe =
+          o.kind === "jump"
+            ? player.y > 0.9
+            : o.kind === "slide"
+              ? player.sliding > 0
+              : false;
+
+        if (!safe) {
+          die();
+          return;
+        }
+      }
+    }
+
+    if (z > DESPAWN_Z) {
+      scene.remove(o.mesh);
+      disposeProp(o.mesh);
+      obstacles.splice(i, 1);
+    }
+  }
+}
+
+function updateChakras(move: number, dt: number) {
+  for (let i = chakras.length - 1; i >= 0; i--) {
+    const c = chakras[i];
+    const prev = c.mesh.position.z;
+    c.mesh.position.z += move;
+    c.mesh.rotation.z += dt * 4.5;
+
+    const z = c.mesh.position.z;
+    if (!c.collected && z > -0.9 && prev < 1.0 && c.lane === player.lane) {
+      c.collected = true;
+      collected++;
+      meter = Math.min(CHAKRA_GOAL, meter + 1);
+      scene.remove(c.mesh);
+      chakras.splice(i, 1);
+      continue;
+    }
+
+    if (z > DESPAWN_Z) {
+      scene.remove(c.mesh);
+      chakras.splice(i, 1);
+    }
+  }
+}
+
+function updateEra() {
+  const target = Math.floor(distance / ERA_LENGTH) % village.eras.length;
+  if (target !== eraIndex) {
+    eraIndex = target;
+    eraEl.textContent = village.eras[eraIndex].name;
+    village.setEra(eraIndex);
+    eraEl.classList.remove("flash");
+    void eraEl.offsetWidth;
+    eraEl.classList.add("flash");
+  }
+}
+
+function updateCamera(dt: number) {
+  const targetX = player.x * 0.32;
+  camera.position.x += (targetX - camera.position.x) * Math.min(1, dt * 4);
+  camera.position.y = 4.5 + player.y * 0.12;
+  camera.position.z = 8.2;
+
+  if (shake > 0) {
+    camera.position.x += (Math.random() - 0.5) * shake;
+    camera.position.y += (Math.random() - 0.5) * shake;
+    shake = Math.max(0, shake - dt * 2);
+  }
+
+  camera.lookAt(player.x * 0.18, 1.4, -12);
+}
+
+function updateRun(dt: number) {
+  const baseSpeed = Math.min(
+    MAX_SPEED,
+    START_SPEED + distance * SPEED_GAIN,
+  );
+
+  if (timeSlip > 0) {
+    timeSlip = Math.max(0, timeSlip - dt);
+    if (timeSlip === 0) document.body.classList.remove("timeslip");
+  }
+
+  const mult = timeSlip > 0 ? 0.45 : 1;
+  const move = baseSpeed * mult * dt;
+
+  distance += move;
+  village.update(dt, move);
+  updateSpectators(move);
+  updatePlayer(dt);
+  updateObstacles(move);
+
+  if (state !== "running") {
+    updateHud();
+    return;
+  }
+
+  updateChakras(move, dt);
+
+  if (distance >= nextSpawnAt) {
+    spawnRow();
+    nextSpawnAt = distance + 24 + Math.random() * 12;
+  }
+
+  updateHud();
+}
+
+function updateHud() {
+  distanceEl.textContent = `${Math.floor(distance)} m`;
+  chakraCountEl.textContent = String(collected);
+  meterFillEl.style.width = `${(meter / CHAKRA_GOAL) * 100}%`;
+
+  if (timeSlip > 0) {
+    slipHintEl.textContent = `TIME SLIP · ${timeSlip.toFixed(1)}s`;
+  } else if (meter >= CHAKRA_GOAL) {
+    slipHintEl.textContent = "READY — PRESS E";
+  } else {
+    slipHintEl.textContent = `${CHAKRA_GOAL - meter} chakras to charge`;
+  }
+}
+
+// — input ————————————————————————————————————————————————
+
+function handleAction(code: string) {
+  if (code === "ArrowLeft" || code === "KeyA") moveLane(-1);
+  else if (code === "ArrowRight" || code === "KeyD") moveLane(1);
+  else if (code === "ArrowUp" || code === "KeyW" || code === "Space") jump();
+  else if (code === "ArrowDown" || code === "KeyS") slide();
+  else if (code === "KeyE") activateSlip();
+}
+
+window.addEventListener("keydown", (e) => {
+  if (
+    ["Space", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(e.code)
+  ) {
+    e.preventDefault();
+  }
+
+  if (state === "menu") {
+    if (e.code === "Space" || e.code === "Enter") startRun();
+    return;
+  }
+
+  if (state === "dead") {
+    if (e.code === "KeyR" || e.code === "Space" || e.code === "Enter") {
+      startRun();
+    }
+    return;
+  }
+
+  handleAction(e.code);
+});
+
+startBtn.addEventListener("click", startRun);
+retryBtn.addEventListener("click", startRun);
+
+const runnerCards = Array.from(
+  document.querySelectorAll<HTMLButtonElement>(".runner-card"),
+);
+
+function updateRunnerUI() {
+  runnerCards.forEach((card, index) => {
+    card.classList.toggle("active", index === runnerIndex);
+  });
+}
+
+function selectRunner(index: number) {
+  const next = Math.max(0, Math.min(RUNNERS.length - 1, index));
+  runnerIndex = next;
+
+  scene.remove(rig.group);
+  rig = makePlayer(RUNNERS[runnerIndex]);
+  rig.group.position.set(player.x, player.y, 0);
+  scene.add(rig.group);
+
+  localStorage.setItem("kalchakra.runner", RUNNERS[runnerIndex].id);
+  updateRunnerUI();
+}
+
+runnerCards.forEach((card, index) => {
+  card.addEventListener("click", () => selectRunner(index));
+});
+updateRunnerUI();
+
+let touchStart: { x: number; y: number } | null = null;
+
+renderer.domElement.addEventListener("pointerdown", (e) => {
+  if (state !== "running") return;
+  touchStart = { x: e.clientX, y: e.clientY };
+});
+
+renderer.domElement.addEventListener("pointerup", (e) => {
+  if (!touchStart || state !== "running") return;
+
+  const dx = e.clientX - touchStart.x;
+  const dy = e.clientY - touchStart.y;
+  touchStart = null;
+
+  if (Math.abs(dx) > Math.abs(dy)) {
+    if (Math.abs(dx) > 24) moveLane(dx > 0 ? 1 : -1);
+    else jump();
+  } else if (dy < -24) {
+    jump();
+  } else if (dy > 24) {
+    slide();
+  } else {
+    jump();
+  }
+});
+
+window.addEventListener("resize", () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+// — loop ——————————————————————————————————————————————————
+
+let last = performance.now();
+
+function frame(now: number) {
+  requestAnimationFrame(frame);
+
+  const dt = Math.min((now - last) / 1000, 0.05);
+  last = now;
+  elapsed += dt;
+
+  updateEra();
+
+  if (state === "running") {
+    updateRun(dt);
+  } else if (state === "menu") {
+    village.update(dt, 3 * dt);
+    updateSpectators(3 * dt);
+    player.run += dt * 2.4;
+    animatePlayer(dt);
+    rig.group.position.set(player.x, player.y, 0);
+  } else {
+    village.update(dt, 0);
+  }
+
+  updateCamera(dt);
+  renderer.render(scene, camera);
+}
+
+if (import.meta.env.DEV) {
+  // Debug handle for local testing and screenshots. Stripped from builds.
+  (window as unknown as { __kal: unknown }).__kal = {
+    get state() {
+      return state;
+    },
+    get distance() {
+      return distance;
+    },
+    get meter() {
+      return meter;
+    },
+    get timeSlip() {
+      return timeSlip;
+    },
+    get collected() {
+      return collected;
+    },
+    get era() {
+      return village.eras[eraIndex].name;
+    },
+    get runner() {
+      return RUNNERS[runnerIndex].id;
+    },
+    get player() {
+      return { lane: player.lane, x: player.x, y: player.y, sliding: player.sliding };
+    },
+    get obstacles() {
+      return obstacles.map((o) => ({
+        lane: o.lane,
+        kind: o.kind,
+        variant: o.variant,
+        z: o.mesh.position.z,
+        resolved: o.resolved,
+      }));
+    },
+    get chakras() {
+      return chakras.map((c) => ({ lane: c.lane, z: c.mesh.position.z }));
+    },
+    get spectators() {
+      return spectators.length;
+    },
+    startRun,
+    die,
+    jump,
+    slide,
+    moveLane,
+    selectRunner,
+    spawnVariant(variant: ObstacleVariant, lane = 1, z = -8) {
+      spawnObstacle(kindForVariant(variant), lane, variant, z);
+    },
+    clearObstacles() {
+      for (const o of obstacles) {
+        scene.remove(o.mesh);
+        disposeProp(o.mesh);
+      }
+      obstacles.length = 0;
+    },
+    scene,
+    camera,
+    renderer,
+    setLane(lane: number) {
+      player.lane = Math.max(0, Math.min(2, lane));
+    },
+    grantChakras(n: number) {
+      meter = Math.min(CHAKRA_GOAL, meter + n);
+      updateHud();
+    },
+    activateSlip,
+  };
+}
+
+updateHud();
+requestAnimationFrame(frame);
