@@ -135,7 +135,36 @@ function makeGlowTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+function makeSoftRadialTexture(
+  innerColor: string,
+  outerColor: string,
+  size = 64,
+): THREE.CanvasTexture {
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const g = canvas.getContext("2d")!;
+  const mid = size / 2;
+  const grad = g.createRadialGradient(mid, mid, 1, mid, mid, mid - 2);
+  grad.addColorStop(0, innerColor);
+  grad.addColorStop(0.55, outerColor);
+  grad.addColorStop(1, "rgba(0,0,0,0)");
+  g.fillStyle = grad;
+  g.fillRect(0, 0, size, size);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
 const glowTex = makeGlowTexture();
+const softShadowTex = makeSoftRadialTexture(
+  "rgba(10, 6, 4, 0.75)",
+  "rgba(10, 6, 4, 0.28)",
+);
+const dustTex = makeSoftRadialTexture(
+  "rgba(222, 192, 148, 0.55)",
+  "rgba(195, 162, 118, 0.16)",
+);
 
 const goldMat = new THREE.MeshStandardMaterial({
   color: 0xd9a441,
@@ -368,6 +397,195 @@ const RUNNERS: RunnerStyle[] = [
   },
 ];
 
+interface RunnerMaterialSet {
+  skinMat: THREE.MeshStandardMaterial;
+  tunicMat: THREE.MeshStandardMaterial;
+  pantsMat: THREE.MeshStandardMaterial;
+  sashMat: THREE.MeshStandardMaterial;
+  hairMat: THREE.MeshStandardMaterial;
+  sandalMat: THREE.MeshStandardMaterial;
+}
+
+const runnerMatCache = new Map<RunnerArchetype, RunnerMaterialSet>();
+
+/** Wrap a 2D canvas into a color/data CanvasTexture pair for runner PBR materials. */
+function canvasToMaps(canvas: HTMLCanvasElement): {
+  map: THREE.CanvasTexture;
+  bumpMap: THREE.CanvasTexture;
+} {
+  const map = new THREE.CanvasTexture(canvas);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.wrapS = THREE.RepeatWrapping;
+  map.wrapT = THREE.ClampToEdgeWrapping;
+
+  const bumpMap = new THREE.CanvasTexture(canvas);
+  bumpMap.wrapS = THREE.RepeatWrapping;
+  bumpMap.wrapT = THREE.ClampToEdgeWrapping;
+  return { map, bumpMap };
+}
+
+function makeClothMaps(
+  baseHex: number,
+  trimHex?: number,
+  dustHem = false,
+) {
+  const size = 128;
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const g = canvas.getContext("2d")!;
+  const base = new THREE.Color(baseHex);
+  g.fillStyle = `#${base.getHexString()}`;
+  g.fillRect(0, 0, size, size);
+
+  // Subtle vertical garment folds.
+  for (let x = 0; x < size; x += 16) {
+    const grad = g.createLinearGradient(x, 0, x + 16, 0);
+    grad.addColorStop(0, "rgba(0,0,0,0.14)");
+    grad.addColorStop(0.5, "rgba(255,255,255,0.06)");
+    grad.addColorStop(1, "rgba(0,0,0,0.14)");
+    g.fillStyle = grad;
+    g.fillRect(x, 0, 16, size);
+  }
+
+  // Khadi weave crosshatch.
+  g.fillStyle = "rgba(255,255,255,0.045)";
+  for (let y = 0; y < size; y += 3) g.fillRect(0, y, size, 1);
+  g.fillStyle = "rgba(0,0,0,0.055)";
+  for (let x = 0; x < size; x += 3) g.fillRect(x, 0, 1, size);
+
+  if (trimHex !== undefined) {
+    const trim = new THREE.Color(trimHex);
+    g.fillStyle = `#${trim.getHexString()}`;
+    g.fillRect(0, size - 14, size, 5);
+    g.fillStyle = "rgba(255,240,180,0.6)";
+    g.fillRect(0, size - 16, size, 1.5);
+  }
+
+  if (dustHem) {
+    const dust = g.createLinearGradient(0, size - 28, 0, size);
+    dust.addColorStop(0, "rgba(130, 96, 62, 0)");
+    dust.addColorStop(1, "rgba(130, 96, 62, 0.35)");
+    g.fillStyle = dust;
+    g.fillRect(0, size - 28, size, 28);
+  }
+
+  return canvasToMaps(canvas);
+}
+
+function makeSkinMaps(baseHex: number) {
+  const size = 128;
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const g = canvas.getContext("2d")!;
+  const base = new THREE.Color(baseHex);
+  g.fillStyle = `#${base.getHexString()}`;
+  g.fillRect(0, 0, size, size);
+
+  // Subtle organic tonal variation so skin doesn't read like flat plastic.
+  for (let i = 0; i < 90; i++) {
+    const x = (i * 47) % size;
+    const y = (i * 83) % size;
+    const r = 6 + (i % 10);
+    g.fillStyle =
+      i % 2 === 0 ? "rgba(255,215,175,0.05)" : "rgba(45,20,10,0.06)";
+    g.beginPath();
+    g.arc(x, y, r, 0, Math.PI * 2);
+    g.fill();
+  }
+
+  return canvasToMaps(canvas);
+}
+
+function makeStrandMaps(baseHex: number) {
+  const size = 128;
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const g = canvas.getContext("2d")!;
+  const base = new THREE.Color(baseHex);
+  g.fillStyle = `#${base.getHexString()}`;
+  g.fillRect(0, 0, size, size);
+
+  for (let x = 0; x < size; x += 2) {
+    g.fillStyle =
+      x % 4 === 0 ? "rgba(255,255,255,0.09)" : "rgba(0,0,0,0.16)";
+    g.fillRect(x, 0, 1, size);
+  }
+  return canvasToMaps(canvas);
+}
+
+function getRunnerMaterials(style: RunnerStyle): RunnerMaterialSet {
+  const cached = runnerMatCache.get(style.id);
+  if (cached) return cached;
+
+  const skinMaps = makeSkinMaps(style.skin);
+  const tunicMaps = style.bareChest
+    ? skinMaps
+    : makeClothMaps(style.tunic, style.sash, false);
+  const pantsMaps = makeClothMaps(style.pants, style.sash, true);
+  const sashMaps = makeClothMaps(style.sash, 0xffe49e, false);
+  const hairMaps = makeStrandMaps(style.hair);
+  const sandalMaps = makeStrandMaps(0x472d1c);
+
+  const set: RunnerMaterialSet = {
+    skinMat: new THREE.MeshStandardMaterial({
+      map: skinMaps.map,
+      bumpMap: skinMaps.bumpMap,
+      bumpScale: 0.008,
+      roughness: 0.72,
+    }),
+    tunicMat: new THREE.MeshStandardMaterial({
+      map: tunicMaps.map,
+      bumpMap: tunicMaps.bumpMap,
+      bumpScale: style.bareChest ? 0.008 : 0.018,
+      roughness: style.bareChest ? 0.72 : 0.84,
+    }),
+    pantsMat: new THREE.MeshStandardMaterial({
+      map: pantsMaps.map,
+      bumpMap: pantsMaps.bumpMap,
+      bumpScale: 0.018,
+      roughness: 0.88,
+    }),
+    sashMat: new THREE.MeshStandardMaterial({
+      map: sashMaps.map,
+      bumpMap: sashMaps.bumpMap,
+      bumpScale: 0.014,
+      roughness: 0.65,
+      emissive: new THREE.Color(style.sash).multiplyScalar(0.14),
+      emissiveIntensity: 0.5,
+      side: THREE.DoubleSide,
+    }),
+    hairMat: new THREE.MeshStandardMaterial({
+      map: hairMaps.map,
+      bumpMap: hairMaps.bumpMap,
+      bumpScale: 0.02,
+      roughness: 0.9,
+    }),
+    sandalMat: new THREE.MeshStandardMaterial({
+      map: sandalMaps.map,
+      bumpMap: sandalMaps.bumpMap,
+      bumpScale: 0.015,
+      roughness: 0.86,
+    }),
+  };
+
+  runnerMatCache.set(style.id, set);
+  return set;
+}
+
+/** Build a smooth anatomical LatheGeometry from [radius, y] profile pairs. */
+function makeLathe(
+  profile: Array<[number, number]>,
+  segments = 14,
+): THREE.LatheGeometry {
+  return new THREE.LatheGeometry(
+    profile.map(([r, y]) => new THREE.Vector2(r, y)),
+    segments,
+  );
+}
+
 interface PlayerRig {
   group: THREE.Group;
   rig: THREE.Group;
@@ -379,7 +597,7 @@ interface PlayerRig {
   rightArm: THREE.Group;
   leftElbow: THREE.Group;
   rightElbow: THREE.Group;
-  scarfParts: THREE.Mesh[];
+  scarfRibbon?: { mesh: THREE.Mesh; base: Float32Array };
   emblem: THREE.Mesh;
   shadow: THREE.Mesh;
 }
@@ -391,12 +609,18 @@ function attachArjunGear(
   sashMat: THREE.Material,
   hairMat: THREE.Material,
 ) {
+  const woodBowMaps = makeStrandMaps(0x6b3e1f);
   const woodBowMat = new THREE.MeshStandardMaterial({
-    color: 0x6b3e1f,
-    roughness: 0.62,
+    map: woodBowMaps.map,
+    bumpMap: woodBowMaps.bumpMap,
+    bumpScale: 0.015,
+    roughness: 0.65,
   });
+  const leatherMaps = makeSkinMaps(0x4a2c17);
   const leatherMat = new THREE.MeshStandardMaterial({
-    color: 0x4a2c17,
+    map: leatherMaps.map,
+    bumpMap: leatherMaps.bumpMap,
+    bumpScale: 0.018,
     roughness: 0.85,
   });
   const stringMat = new THREE.MeshStandardMaterial({
@@ -457,9 +681,12 @@ function attachDronaGear(
   hairMat: THREE.Material,
   sashMat: THREE.Material,
 ) {
+  const beardMaps = makeStrandMaps(0xe6dfd3);
   const beardMat = new THREE.MeshStandardMaterial({
-    color: 0xe6dfd3,
-    roughness: 0.9,
+    map: beardMaps.map,
+    bumpMap: beardMaps.bumpMap,
+    bumpScale: 0.022,
+    roughness: 0.88,
   });
   const rudrakshaMat = new THREE.MeshStandardMaterial({
     color: 0x4e2918,
@@ -555,80 +782,86 @@ function makePlayer(style: RunnerStyle): PlayerRig {
   rig.scale.setScalar(style.scale);
   group.add(rig);
 
-  // Soft ground contact shadow that shrinks and fades as the runner leaps.
+  // Soft gradient ground contact shadow that shrinks and fades as the runner leaps.
   const shadowMat = new THREE.MeshBasicMaterial({
-    color: 0x090605,
+    map: softShadowTex,
     transparent: true,
-    opacity: 0.42,
+    opacity: 0.82,
     depthWrite: false,
   });
-  const shadow = new THREE.Mesh(new THREE.CircleGeometry(0.46 * style.scale, 18), shadowMat);
+  const shadow = new THREE.Mesh(
+    new THREE.PlaneGeometry(1.15 * style.scale, 1.15 * style.scale),
+    shadowMat,
+  );
   shadow.rotation.x = -Math.PI / 2;
   shadow.position.y = 0.025;
   group.add(shadow);
 
-  const skinMat = new THREE.MeshStandardMaterial({
-    color: style.skin,
-    roughness: 0.8,
-  });
-  const tunicMat = new THREE.MeshStandardMaterial({
-    color: style.tunic,
-    roughness: 0.72,
-  });
-  const pantsMat = new THREE.MeshStandardMaterial({
-    color: style.pants,
-    roughness: 0.9,
-  });
-  const sashMat = new THREE.MeshStandardMaterial({
-    color: style.sash,
-    roughness: 0.58,
-    emissive: new THREE.Color(style.sash).multiplyScalar(0.22),
-    emissiveIntensity: 0.6,
-  });
-  const hairMat = new THREE.MeshStandardMaterial({
-    color: style.hair,
-    roughness: 0.9,
-  });
-  const sandalMat = new THREE.MeshStandardMaterial({
-    color: 0x3b2618,
-    roughness: 0.88,
-  });
+  const { skinMat, tunicMat, pantsMat, sashMat, hairMat, sandalMat } =
+    getRunnerMaterials(style);
 
-  const torso = new THREE.Mesh(
-    new THREE.CapsuleGeometry(0.25, 0.48, 6, 12),
-    tunicMat,
-  );
-  torso.position.y = 1.28;
-  torso.scale.set(style.chestScale, 1, style.bareChest ? 1.12 : 0.94);
+  // Sculpted anatomical torso (flared hem -> waist -> broad chest -> collar).
+  const torsoProfile: Array<[number, number]> = style.bareChest
+    ? [
+        [0.21, 0.9],
+        [0.2, 1.08],
+        [0.25, 1.28],
+        [0.29, 1.48],
+        [0.18, 1.6],
+      ]
+    : [
+        [0.3, 0.78],
+        [0.27, 0.92],
+        [0.22, 1.1],
+        [0.26, 1.4],
+        [0.24, 1.54],
+        [0.14, 1.62],
+      ];
+  const torso = new THREE.Mesh(makeLathe(torsoProfile, 16), tunicMat);
+  torso.scale.set(style.chestScale, 1, style.bareChest ? 0.92 : 0.84);
   torso.castShadow = true;
   rig.add(torso);
 
+  // Anatomical neck + kurta collar connecting torso cleanly to the head.
+  addCylinder(rig, skinMat, 0.088, 0.22, 0, 1.67, 0);
   if (!style.bareChest) {
-    // Flared kurta / dhoti hem + draped shoulder cloth.
-    addCylinder(rig, tunicMat, 0.29, 0.24, 0, 0.93, 0);
-    addBox(rig, sashMat, 0.13, 0.62, 0.06, -0.13, 1.34, -0.18, 0, 0, -0.34);
+    const collar = new THREE.Mesh(
+      new THREE.TorusGeometry(0.115, 0.026, 6, 16),
+      sashMat,
+    );
+    collar.rotation.x = Math.PI / 2;
+    collar.position.y = 1.62;
+    rig.add(collar);
+    addBox(rig, sashMat, 0.13, 0.62, 0.045, -0.13, 1.34, -0.18, 0, 0, -0.34);
   }
 
   const belt = new THREE.Mesh(
-    new THREE.BoxGeometry(0.5 * style.chestScale, 0.12, 0.36),
+    new THREE.CylinderGeometry(
+      0.24 * style.chestScale,
+      0.26 * style.chestScale,
+      0.11,
+      14,
+    ),
     sashMat,
   );
+  belt.scale.z = 0.85;
   belt.position.y = 0.98;
   rig.add(belt);
 
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.205, 16, 12), skinMat);
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.205, 18, 14), skinMat);
   head.position.y = 1.88;
+  head.scale.set(0.95, 1.04, 1.0);
   head.castShadow = true;
   rig.add(head);
 
-  addSphere(rig, skinMat, 0.052, 0.045, 0.045, 0.195, 1.89, 0);
-  addSphere(rig, skinMat, 0.052, 0.045, 0.045, -0.195, 1.89, 0);
-  addSphere(rig, skinMat, 0.042, 0.052, 0.058, 0, 1.85, -0.195);
+  addSphere(rig, skinMat, 0.046, 0.045, 0.036, 0.19, 1.88, 0);
+  addSphere(rig, skinMat, 0.046, 0.045, 0.036, -0.19, 1.88, 0);
+  addSphere(rig, skinMat, 0.038, 0.052, 0.056, 0, 1.85, -0.195);
 
   const hairCap = new THREE.Mesh(
     new THREE.SphereGeometry(
-      0.215,
-      14,
+      0.214,
+      16,
       10,
       0,
       Math.PI * 2,
@@ -638,14 +871,32 @@ function makePlayer(style: RunnerStyle): PlayerRig {
     hairMat,
   );
   hairCap.position.y = 1.9;
+  hairCap.scale.set(0.96, 1.02, 1.01);
   rig.add(hairCap);
 
-  const thighGeo = new THREE.CapsuleGeometry(0.084 * style.limbScale, 0.24, 4, 8);
-  const shinGeo = new THREE.CapsuleGeometry(0.072 * style.limbScale, 0.24, 4, 8);
-  const shoeGeo = new THREE.BoxGeometry(
-    0.16 * style.limbScale,
-    0.085,
-    0.25 * style.limbScale,
+  const thighGeo = makeLathe(
+    [
+      [0.066 * style.limbScale, -0.36],
+      [0.082 * style.limbScale, -0.18],
+      [0.098 * style.limbScale, 0],
+    ],
+    12,
+  );
+  const shinGeo = makeLathe(
+    [
+      [0.046 * style.limbScale, -0.36],
+      [0.068 * style.limbScale, -0.22],
+      [0.075 * style.limbScale, -0.12],
+      [0.064 * style.limbScale, 0],
+    ],
+    12,
+  );
+  const kneeCapGeo = new THREE.SphereGeometry(0.066 * style.limbScale, 10, 8);
+  const footGeo = new THREE.CapsuleGeometry(
+    0.052 * style.limbScale,
+    0.15 * style.limbScale,
+    4,
+    8,
   );
 
   function makeLeg(side: number) {
@@ -653,23 +904,36 @@ function makePlayer(style: RunnerStyle): PlayerRig {
     hip.position.set(side * 0.13 * style.chestScale, 0.84, 0);
 
     const thigh = new THREE.Mesh(thighGeo, pantsMat);
-    thigh.position.y = -0.18;
     thigh.castShadow = true;
 
     const knee = new THREE.Group();
     knee.position.set(0, -0.36, 0);
 
     const shinMat = style.bareChest ? skinMat : pantsMat;
+    const kneeCap = new THREE.Mesh(kneeCapGeo, shinMat);
     const shin = new THREE.Mesh(shinGeo, shinMat);
-    shin.position.y = -0.18;
     shin.castShadow = true;
 
     const footMat = style.bareChest ? skinMat : sandalMat;
-    const shoe = new THREE.Mesh(shoeGeo, footMat);
-    shoe.position.set(0, -0.38, -0.04);
+    const shoe = new THREE.Mesh(footGeo, footMat);
+    shoe.rotation.x = Math.PI / 2;
+    shoe.scale.set(1.15, 1, 0.72);
+    shoe.position.set(0, -0.38, -0.05);
     shoe.castShadow = true;
 
-    knee.add(shin, shoe);
+    knee.add(kneeCap, shin, shoe);
+
+    if (!style.bareChest) {
+      // Sandal ankle/instep strap for realism.
+      const strap = new THREE.Mesh(
+        new THREE.TorusGeometry(0.055 * style.limbScale, 0.012, 6, 12),
+        sashMat,
+      );
+      strap.rotation.x = Math.PI / 2;
+      strap.position.set(0, -0.355, -0.04);
+      knee.add(strap);
+    }
+
     hip.add(thigh, knee);
     rig.add(hip);
     return { hip, knee };
@@ -678,48 +942,64 @@ function makePlayer(style: RunnerStyle): PlayerRig {
   const leftLegParts = makeLeg(-1);
   const rightLegParts = makeLeg(1);
 
-  const upperArmGeo = new THREE.CapsuleGeometry(
-    0.068 * style.limbScale,
-    0.2,
-    4,
+  const upperArmGeo = makeLathe(
+    [
+      [0.054 * style.limbScale, -0.29],
+      [0.068 * style.limbScale, -0.14],
+      [0.082 * style.limbScale, 0],
+    ],
+    12,
+  );
+  const forearmGeo = makeLathe(
+    [
+      [0.042 * style.limbScale, -0.27],
+      [0.058 * style.limbScale, -0.11],
+      [0.062 * style.limbScale, -0.05],
+      [0.054 * style.limbScale, 0],
+    ],
+    12,
+  );
+  const shoulderCapGeo = new THREE.SphereGeometry(
+    0.082 * style.limbScale,
+    10,
     8,
   );
-  const forearmGeo = new THREE.CapsuleGeometry(
-    0.058 * style.limbScale,
-    0.19,
-    4,
+  const elbowCapGeo = new THREE.SphereGeometry(
+    0.055 * style.limbScale,
+    10,
     8,
   );
 
   function makeArm(side: number) {
     const shoulder = new THREE.Group();
-    shoulder.position.set(side * 0.33 * style.shoulderScale, 1.5, 0);
+    shoulder.position.set(side * 0.31 * style.shoulderScale, 1.5, 0);
 
+    const shoulderCap = new THREE.Mesh(shoulderCapGeo, tunicMat);
     const upperArm = new THREE.Mesh(upperArmGeo, tunicMat);
-    upperArm.position.y = -0.15;
     upperArm.castShadow = true;
 
     const elbow = new THREE.Group();
     elbow.position.set(0, -0.29, 0);
 
     const forearmMat = style.id === "arjun" ? tunicMat : skinMat;
+    const elbowCap = new THREE.Mesh(elbowCapGeo, forearmMat);
     const forearm = new THREE.Mesh(forearmGeo, forearmMat);
-    forearm.position.y = -0.14;
     forearm.castShadow = true;
 
     const hand = new THREE.Mesh(
-      new THREE.SphereGeometry(0.072 * style.limbScale, 8, 8),
+      new THREE.SphereGeometry(0.066 * style.limbScale, 10, 8),
       skinMat,
     );
+    hand.scale.set(0.88, 1.15, 0.95);
     hand.position.y = -0.29;
 
     if (style.id === "arjun") {
       // Gold archery bracer on forearm.
-      addCylinder(elbow, goldMat, 0.066, 0.14, 0, -0.18, 0);
+      addCylinder(elbow, goldMat, 0.062, 0.14, 0, -0.17, 0);
     }
 
-    elbow.add(forearm, hand);
-    shoulder.add(upperArm, elbow);
+    elbow.add(elbowCap, forearm, hand);
+    shoulder.add(shoulderCap, upperArm, elbow);
     rig.add(shoulder);
     return { shoulder, elbow };
   }
@@ -743,17 +1023,18 @@ function makePlayer(style: RunnerStyle): PlayerRig {
     );
   }
 
-  // Flowing saffron cloth/scarf trailing behind Arjun & Drona toward the camera.
-  const scarfParts: THREE.Mesh[] = [];
+  // Smooth vertex-animated cloth ribbon trailing behind Arjun & Drona.
+  let scarfRibbon: PlayerRig["scarfRibbon"];
   if (style.id !== "bheema") {
-    const scarfGeo = new THREE.BoxGeometry(0.38, 0.055, 0.22);
-    for (let i = 0; i < 3; i++) {
-      const part = new THREE.Mesh(scarfGeo, sashMat);
-      part.position.set(-0.08, 1.58 - i * 0.035, 0.18 + i * 0.2);
-      part.scale.x = 1 - i * 0.2;
-      rig.add(part);
-      scarfParts.push(part);
-    }
+    const ribbonGeo = new THREE.PlaneGeometry(0.32, 0.78, 4, 10);
+    ribbonGeo.translate(0, -0.39, 0);
+    const mesh = new THREE.Mesh(ribbonGeo, sashMat);
+    mesh.position.set(-0.1, 1.57, 0.17);
+    mesh.rotation.x = 1.08;
+    mesh.castShadow = true;
+    rig.add(mesh);
+    const pos = ribbonGeo.attributes.position;
+    scarfRibbon = { mesh, base: new Float32Array(pos.array) };
   }
 
   const emblem = new THREE.Mesh(
@@ -774,7 +1055,7 @@ function makePlayer(style: RunnerStyle): PlayerRig {
     rightArm: rightArmParts.shoulder,
     leftElbow: leftArmParts.elbow,
     rightElbow: rightArmParts.elbow,
-    scarfParts,
+    scarfRibbon,
     emblem,
     shadow,
   };
@@ -1822,6 +2103,10 @@ function resetRun() {
   obstacles.length = 0;
   for (const c of chakras) scene.remove(c.mesh);
   chakras.length = 0;
+  for (const p of dustPool) {
+    p.life = 0;
+    p.sprite.visible = false;
+  }
 
   distance = startDistance;
   collected = 0;
@@ -1856,6 +2141,60 @@ function startRun() {
 }
 
 // — update ————————————————————————————————————————————————
+
+interface DustPuff {
+  sprite: THREE.Sprite;
+  life: number;
+  maxLife: number;
+  vx: number;
+  vy: number;
+}
+
+const dustPool: DustPuff[] = Array.from({ length: 8 }, () => {
+  const sprite = new THREE.Sprite(
+    new THREE.SpriteMaterial({
+      map: dustTex,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+    }),
+  );
+  sprite.visible = false;
+  scene.add(sprite);
+  return { sprite, life: 0, maxLife: 0.34, vx: 0, vy: 0 };
+});
+let dustCursor = 0;
+let lastStepSign = 1;
+
+function spawnDust(x: number, count = 1) {
+  for (let i = 0; i < count; i++) {
+    const p = dustPool[dustCursor];
+    dustCursor = (dustCursor + 1) % dustPool.length;
+    p.life = p.maxLife;
+    p.vx = (Math.random() - 0.5) * 0.7;
+    p.vy = 0.5 + Math.random() * 0.5;
+    p.sprite.position.set(x + (Math.random() - 0.5) * 0.22, 0.09, 0.12);
+    p.sprite.scale.setScalar(0.26);
+    p.sprite.visible = true;
+  }
+}
+
+function updateDust(dt: number, move: number) {
+  for (const p of dustPool) {
+    if (p.life <= 0) continue;
+    p.life -= dt;
+    if (p.life <= 0) {
+      p.sprite.visible = false;
+      continue;
+    }
+    const t = 1 - p.life / p.maxLife;
+    p.sprite.position.x += p.vx * dt;
+    p.sprite.position.y += p.vy * dt;
+    p.sprite.position.z += move * 0.65;
+    p.sprite.scale.setScalar(0.26 + t * 0.42);
+    (p.sprite.material as THREE.SpriteMaterial).opacity = (1 - t) * 0.52;
+  }
+}
 
 function animatePlayer(dt: number) {
   const sliding = player.sliding > 0;
@@ -1932,12 +2271,26 @@ function animatePlayer(dt: number) {
     );
   }
 
-  rig.scarfParts.forEach((part, i) => {
-    const wave = player.run * 0.85 + i * 0.9;
-    part.rotation.z =
-      Math.sin(wave) * 0.16 + THREE.MathUtils.clamp(player.vx * 0.015, -0.2, 0.2);
-    part.rotation.x = Math.cos(wave * 0.7) * 0.1;
-  });
+  if (rig.scarfRibbon) {
+    const { mesh, base } = rig.scarfRibbon;
+    const pos = mesh.geometry.attributes.position;
+    const lagX = THREE.MathUtils.clamp(player.vx * 0.018, -0.22, 0.22);
+    for (let i = 0; i < pos.count; i++) {
+      const bx = base[i * 3];
+      const by = base[i * 3 + 1];
+      const bz = base[i * 3 + 2];
+      const dist = Math.min(1, Math.max(0, -by / 0.78));
+      const wave = player.run * 0.9 - dist * 4.2;
+      pos.setXYZ(
+        i,
+        bx + (Math.sin(wave * 0.85) * 0.06 + lagX) * dist,
+        by,
+        bz + Math.sin(wave) * 0.08 * dist,
+      );
+    }
+    pos.needsUpdate = true;
+    mesh.geometry.computeVertexNormals();
+  }
 
   // Spin the golden chakra emblem on the runner's back and scale ground shadow with height.
   rig.emblem.rotation.z += dt * (timeSlip > 0 ? 7.5 : 2.2);
@@ -1947,7 +2300,7 @@ function animatePlayer(dt: number) {
   rig.shadow.position.y = -player.y + 0.025;
   rig.shadow.scale.setScalar(shadowScale);
   (rig.shadow.material as THREE.MeshBasicMaterial).opacity =
-    0.42 * shadowScale;
+    0.82 * shadowScale;
 }
 
 function updatePlayer(dt: number) {
@@ -1966,6 +2319,13 @@ function updatePlayer(dt: number) {
       player.onGround = true;
       player.vy = 0;
       player.landSquash = 1;
+      spawnDust(player.x, 3);
+    }
+  } else if (player.sliding === 0 && state === "running") {
+    const stepSign = Math.sin(player.run) >= 0 ? 1 : -1;
+    if (stepSign !== lastStepSign) {
+      lastStepSign = stepSign;
+      spawnDust(player.x + stepSign * 0.13, 1);
     }
   }
 
@@ -2076,6 +2436,7 @@ function updateRun(dt: number) {
   village.update(dt, move);
   updateSpectators(move);
   updatePlayer(dt);
+  updateDust(dt, move);
   updateObstacles(move);
 
   if (state !== "running") {
