@@ -44,7 +44,7 @@ npm run preview
 | Switch lane | `A` / `D` or `←` / `→` | swipe left / right |
 | Jump | `W`, `↑`, or `Space` | swipe up / tap |
 | Slide | `S` or `↓` | swipe down |
-| Time Slip | `E` (needs 8 chakras) | — |
+| Time Slip | `E` (needs 8 chakras) | tap Time Slip button / meter |
 | Restart | `R` / `Space` | tap button |
 
 ## What's in it

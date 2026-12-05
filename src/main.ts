@@ -54,6 +54,8 @@ const bestEl = document.querySelector<HTMLSpanElement>("#best")!;
 const eraEl = document.querySelector<HTMLDivElement>("#era")!;
 const meterFillEl = document.querySelector<HTMLDivElement>("#meterFill")!;
 const slipHintEl = document.querySelector<HTMLSpanElement>("#slipHint")!;
+const slipBtn = document.querySelector<HTMLButtonElement>("#slipBtn")!;
+const slipFab = document.querySelector<HTMLButtonElement>("#slipFab")!;
 const overlayEl = document.querySelector<HTMLDivElement>("#overlay")!;
 const gameoverEl = document.querySelector<HTMLDivElement>("#gameover")!;
 const startBtn = document.querySelector<HTMLButtonElement>("#startBtn")!;
@@ -68,8 +70,6 @@ const renderer = new THREE.WebGLRenderer({
   antialias: true,
   powerPreference: "high-performance",
 });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFShadowMap;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -79,13 +79,40 @@ stage.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
 
+const BASE_FOV = 60;
+const BASE_CAMERA_Z = 8.2;
+let cameraZ = BASE_CAMERA_Z;
+
 const camera = new THREE.PerspectiveCamera(
-  60,
-  window.innerWidth / window.innerHeight,
+  BASE_FOV,
+  window.innerWidth / Math.max(1, window.innerHeight),
   0.1,
   400,
 );
-camera.position.set(0, 4.5, 8.2);
+
+/** Widens FOV and pulls camera slightly back on portrait screens so all 3 lanes stay visible. */
+function updateViewportLayout() {
+  const width = window.innerWidth;
+  const height = Math.max(1, window.innerHeight);
+  const aspect = width / height;
+
+  if (aspect < 1) {
+    const t = Math.min(1, Math.max(0, (1 - aspect) / 0.58));
+    camera.fov = BASE_FOV + t * 22;
+    cameraZ = BASE_CAMERA_Z + t * 1.4;
+  } else {
+    camera.fov = BASE_FOV;
+    cameraZ = BASE_CAMERA_Z;
+  }
+
+  camera.aspect = aspect;
+  camera.updateProjectionMatrix();
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.setSize(width, height);
+}
+
+updateViewportLayout();
+camera.position.set(0, 4.5, cameraZ);
 camera.lookAt(0, 1.4, -12);
 
 // The street, sky, lighting and weather are all owned by the village.
@@ -1557,6 +1584,7 @@ function die() {
   finalChakrasEl.textContent = String(collected);
   finalBestEl.textContent = `${best} m`;
   gameoverEl.classList.remove("hidden");
+  updateHud();
 }
 
 function resetRun() {
@@ -1729,7 +1757,7 @@ function updateCamera(dt: number) {
   const targetX = player.x * 0.32;
   camera.position.x += (targetX - camera.position.x) * Math.min(1, dt * 4);
   camera.position.y = 4.5 + player.y * 0.12;
-  camera.position.z = 8.2;
+  camera.position.z = cameraZ;
 
   if (shake > 0) {
     camera.position.x += (Math.random() - 0.5) * shake;
@@ -1780,10 +1808,14 @@ function updateHud() {
   chakraCountEl.textContent = String(collected);
   meterFillEl.style.width = `${(meter / CHAKRA_GOAL) * 100}%`;
 
+  const slipReady = state === "running" && meter >= CHAKRA_GOAL && timeSlip === 0;
+  slipBtn.classList.toggle("ready", slipReady);
+  slipFab.classList.toggle("hidden", !slipReady);
+
   if (timeSlip > 0) {
     slipHintEl.textContent = `TIME SLIP · ${timeSlip.toFixed(1)}s`;
   } else if (meter >= CHAKRA_GOAL) {
-    slipHintEl.textContent = "READY — PRESS E";
+    slipHintEl.textContent = "READY — TAP OR PRESS E";
   } else {
     slipHintEl.textContent = `${CHAKRA_GOAL - meter} chakras to charge`;
   }
@@ -1824,6 +1856,14 @@ window.addEventListener("keydown", (e) => {
 startBtn.addEventListener("click", startRun);
 retryBtn.addEventListener("click", startRun);
 
+for (const btn of [slipBtn, slipFab]) {
+  btn.addEventListener("pointerdown", (e) => {
+    e.stopPropagation();
+    activateSlip();
+  });
+  btn.addEventListener("click", activateSlip);
+}
+
 const runnerCards = Array.from(
   document.querySelectorAll<HTMLButtonElement>(".runner-card"),
 );
@@ -1852,37 +1892,57 @@ runnerCards.forEach((card, index) => {
 });
 updateRunnerUI();
 
-let touchStart: { x: number; y: number } | null = null;
+let activePointer: {
+  id: number;
+  x: number;
+  y: number;
+  swiped: boolean;
+} | null = null;
+
+const SWIPE_THRESHOLD = 24;
 
 renderer.domElement.addEventListener("pointerdown", (e) => {
-  if (state !== "running") return;
-  touchStart = { x: e.clientX, y: e.clientY };
+  if (state !== "running" || activePointer !== null) return;
+  activePointer = { id: e.pointerId, x: e.clientX, y: e.clientY, swiped: false };
 });
 
-renderer.domElement.addEventListener("pointerup", (e) => {
-  if (!touchStart || state !== "running") return;
+renderer.domElement.addEventListener("pointermove", (e) => {
+  if (!activePointer || e.pointerId !== activePointer.id || activePointer.swiped) {
+    return;
+  }
+  if (state !== "running") return;
 
-  const dx = e.clientX - touchStart.x;
-  const dy = e.clientY - touchStart.y;
-  touchStart = null;
+  const dx = e.clientX - activePointer.x;
+  const dy = e.clientY - activePointer.y;
+  if (Math.hypot(dx, dy) < SWIPE_THRESHOLD) return;
 
+  activePointer.swiped = true;
   if (Math.abs(dx) > Math.abs(dy)) {
-    if (Math.abs(dx) > 24) moveLane(dx > 0 ? 1 : -1);
-    else jump();
-  } else if (dy < -24) {
+    moveLane(dx > 0 ? 1 : -1);
+  } else if (dy < 0) {
     jump();
-  } else if (dy > 24) {
-    slide();
   } else {
-    jump();
+    slide();
   }
 });
 
-window.addEventListener("resize", () => {
-  camera.aspect = window.innerWidth / window.innerHeight;
-  camera.updateProjectionMatrix();
-  renderer.setSize(window.innerWidth, window.innerHeight);
+function finishPointer(e: PointerEvent, allowTap: boolean) {
+  if (!activePointer || e.pointerId !== activePointer.id) return;
+  const wasTap = allowTap && !activePointer.swiped && state === "running";
+  activePointer = null;
+  if (wasTap) jump();
+}
+
+renderer.domElement.addEventListener("pointerup", (e) => finishPointer(e, true));
+renderer.domElement.addEventListener("pointercancel", (e) =>
+  finishPointer(e, false),
+);
+window.addEventListener("blur", () => {
+  activePointer = null;
 });
+
+window.addEventListener("resize", updateViewportLayout);
+window.addEventListener("orientationchange", updateViewportLayout);
 
 // — loop ——————————————————————————————————————————————————
 
