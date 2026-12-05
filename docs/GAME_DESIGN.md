@@ -49,15 +49,15 @@ Three low-poly rigs assembled in code, sharing one movement set:
 
 | Runner | Look | Signature |
 | --- | --- | --- |
-| **Meera** | teal kurta, cream churidar, dark braid, saffron scarf | the teal courier |
-| **Arjun** | red kurta, saffron turban, curled moustache | the turban pehalwan |
-| **Chotu** | blue jersey, cream trousers, cricket cap, bat over the shoulder | the gully cricketer |
+| **Arjun** | teal tunic, gold headband, feathered quiver, curved bow | athletic archer |
+| **Drona** | saffron ascetic robes, jata bun, white beard, brass kamandal | sadhu sage |
+| **Bheema** | Hulk-built green muscular frame, gold armlets, purple dhoti | mighty hulk |
 
 All three share:
 
-- A gold chakra emblem.
-- Procedural run cycle: opposite arm/leg swings, vertical bob, jump tuck,
-  slide squash, and forward lean. Chotu's bat swings with his right arm.
+- A spinning gold chakra emblem and dynamic ground shadow.
+- Articulated two-segment arms and legs (knees + elbows), lane-switch banking,
+  landing dip, jump tuck, and non-squashing slide pose.
 - Airborne `S`/`↓` slams the runner down early — a small skill expression.
 
 The title card lets you pick a runner before the first run; the choice is saved
@@ -257,8 +257,8 @@ speed = min(30, 13 + distance × 0.012)
 2. **Touch Time Slip** — double-tap, plus a visible mobile button.
 3. **More obstacle grammar** — moving handcarts, swinging shop signs, crumbling
    drain slabs, buffalo-cart blockers, and combined jump-then-slide sequences.
-4. **Deeper runner identity** — small stat or ability differences between Meera,
-   Arjun, and Chotu, and more unlockable local characters.
+4. **Deeper runner identity** — small stat or ability differences between Arjun,
+   Drona, and Bheema, and more unlockable local characters.
 5. **Power-ups** — shield, magnet, double chakras, short burst.
 6. **Meta progression** — unlockable runners, village skins, chakra logbook.
 7. **Environment storytelling** — busier bazaars, festival processions,

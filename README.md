@@ -27,8 +27,8 @@ npm install
 npm run dev
 ```
 
-Then open the local URL Vite prints (5174 on this machine). Pick Meera, Arjun,
-or Chotu on the title card before you begin.
+Then open the local URL Vite prints (5174 on this machine). Pick Arjun, Drona,
+or Bheema on the title card before you begin.
 
 Production build:
 
@@ -49,9 +49,11 @@ npm run preview
 
 ## What's in it
 
-- **Three selectable runners.** Meera the teal courier (scarf and braid), Arjun
-  the turbaned pehalwan (moustache, saffron turban), and Chotu the gully
-  cricketer (cap and a bat over his shoulder). Your pick is saved locally.
+- **Three selectable runners.** Arjun the athletic archer (bow, nocked arrow,
+  and feathered quiver), Drona the sadhu sage (jata topknot, flowing white beard,
+  rudraksha mala, and brass kamandal), and Bheema the mighty Hulk-built warrior
+  (broad muscular frame, gold armlets, and purple warrior dhoti). Your pick is
+  saved locally.
 - **A living village street.** Mud road with tyre ruts, footprints, puddles,
   gravel and monsoon mud; lime-washed and exposed-brick houses, shops with Hindi
   signboards, courtyards, hand pumps, charpoys, bicycles, parked motorcycles,

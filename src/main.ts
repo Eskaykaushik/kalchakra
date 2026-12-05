@@ -300,10 +300,10 @@ function disposeProp(group: THREE.Group): void {
 
 // — runners ————————————————————————————————————————————————
 
-type Headgear = "hair" | "turban" | "cap";
+type RunnerArchetype = "arjun" | "drona" | "bheema";
 
 interface RunnerStyle {
-  id: string;
+  id: RunnerArchetype;
   name: string;
   role: string;
   swatch: string;
@@ -312,56 +312,59 @@ interface RunnerStyle {
   pants: number;
   sash: number;
   hair: number;
-  headgear: Headgear;
-  headgearColor?: number;
-  scarf?: boolean;
-  bat?: boolean;
-  mustache?: boolean;
-  braid?: boolean;
+  scale: number;
+  shoulderScale: number;
+  chestScale: number;
+  limbScale: number;
+  bareChest?: boolean;
 }
 
 const RUNNERS: RunnerStyle[] = [
   {
-    id: "meera",
-    name: "MEERA",
-    role: "teal courier",
-    swatch: "#2a9d8f",
-    skin: 0xb97a52,
-    tunic: 0x0f6f73,
-    pants: 0xe8d9b8,
-    sash: 0xff8f3d,
-    hair: 0x1a1114,
-    headgear: "hair",
-    scarf: true,
-    braid: true,
-  },
-  {
     id: "arjun",
     name: "ARJUN",
-    role: "turban pehalwan",
-    swatch: "#f2b93c",
-    skin: 0xa8653c,
-    tunic: 0xc23b2a,
-    pants: 0xf0e3c8,
-    sash: 0xf2b93c,
-    hair: 0x141014,
-    headgear: "turban",
-    headgearColor: 0xf2b93c,
-    mustache: true,
+    role: "archer warrior",
+    swatch: "#2a9d8f",
+    skin: 0xb3744b,
+    tunic: 0x155d6e,
+    pants: 0xe8d9b8,
+    sash: 0xf2a93b,
+    hair: 0x181014,
+    scale: 1.0,
+    shoulderScale: 1.06,
+    chestScale: 0.98,
+    limbScale: 0.98,
   },
   {
-    id: "chotu",
-    name: "CHOTU",
-    role: "gully cricketer",
-    swatch: "#4a7dd6",
-    skin: 0xb97a52,
-    tunic: 0x2f5aa8,
-    pants: 0xf0ede4,
-    sash: 0xf2c230,
-    hair: 0x1a1114,
-    headgear: "cap",
-    headgearColor: 0x2f5aa8,
-    bat: true,
+    id: "drona",
+    name: "DRONA",
+    role: "sadhu sage",
+    swatch: "#e8842c",
+    skin: 0xb87c56,
+    tunic: 0xd96b27,
+    pants: 0xc8581c,
+    sash: 0xf2a849,
+    hair: 0x3b2c26,
+    scale: 0.98,
+    shoulderScale: 0.92,
+    chestScale: 0.9,
+    limbScale: 0.9,
+  },
+  {
+    id: "bheema",
+    name: "BHEEMA",
+    role: "mighty hulk",
+    swatch: "#52a34e",
+    skin: 0x4d8f48,
+    tunic: 0x4d8f48,
+    pants: 0x5c2c6e,
+    sash: 0xf2b93c,
+    hair: 0x161214,
+    scale: 1.13,
+    shoulderScale: 1.38,
+    chestScale: 1.28,
+    limbScale: 1.32,
+    bareChest: true,
   },
 ];
 
@@ -370,15 +373,199 @@ interface PlayerRig {
   rig: THREE.Group;
   leftLeg: THREE.Group;
   rightLeg: THREE.Group;
+  leftKnee: THREE.Group;
+  rightKnee: THREE.Group;
   leftArm: THREE.Group;
   rightArm: THREE.Group;
+  leftElbow: THREE.Group;
+  rightElbow: THREE.Group;
   scarfParts: THREE.Mesh[];
+  emblem: THREE.Mesh;
+  shadow: THREE.Mesh;
+}
+
+/** Build the curved bow and feathered quiver for Arjun. */
+function attachArjunGear(
+  rig: THREE.Group,
+  leftForearm: THREE.Group,
+  sashMat: THREE.Material,
+  hairMat: THREE.Material,
+) {
+  const woodBowMat = new THREE.MeshStandardMaterial({
+    color: 0x6b3e1f,
+    roughness: 0.62,
+  });
+  const leatherMat = new THREE.MeshStandardMaterial({
+    color: 0x4a2c17,
+    roughness: 0.85,
+  });
+  const stringMat = new THREE.MeshStandardMaterial({
+    color: 0xf5ecd9,
+    roughness: 0.4,
+    emissive: 0x222018,
+  });
+  const fletchMat = new THREE.MeshStandardMaterial({
+    color: 0xe64d2e,
+    roughness: 0.65,
+  });
+
+  // Diagonal quiver strapped across the back (+z faces the chase camera).
+  const quiver = new THREE.Group();
+  quiver.position.set(0.06, 1.38, 0.22);
+  quiver.rotation.set(0.14, 0, -0.45);
+  addCylinder(quiver, leatherMat, 0.068, 0.56, 0, 0, 0);
+  addCylinder(quiver, goldMat, 0.074, 0.045, 0, 0.26, 0);
+  addCylinder(quiver, goldMat, 0.072, 0.04, 0, -0.24, 0);
+
+  for (const offset of [-0.025, 0, 0.025]) {
+    addCylinder(quiver, goldMat, 0.011, 0.24, offset, 0.37, offset * 0.4);
+    addCone(quiver, fletchMat, 0.026, 0.08, offset, 0.47, offset * 0.4, Math.PI);
+  }
+  rig.add(quiver);
+
+  // Warrior headband & tied hair bun at the back.
+  addCylinder(rig, goldMat, 0.218, 0.05, 0, 1.94, 0);
+  addSphere(rig, hairMat, 0.085, 0.085, 0.1, 0, 1.88, 0.21);
+  addBox(rig, sashMat, 0.07, 0.16, 0.03, 0.04, 1.83, 0.22, 0.18, 0, -0.2);
+
+  // Curved bow held in the left forearm/hand.
+  const bow = new THREE.Group();
+  bow.position.set(-0.04, -0.24, -0.04);
+  bow.rotation.set(0.25, Math.PI * 0.5, 0.12);
+
+  const stave = new THREE.Mesh(
+    new THREE.TorusGeometry(0.42, 0.024, 6, 18, Math.PI * 1.15),
+    woodBowMat,
+  );
+  stave.rotation.z = -Math.PI * 0.075;
+  stave.castShadow = true;
+  bow.add(stave);
+
+  addSphere(bow, goldMat, 0.032, 0.032, 0.032, 0.41, -0.09, 0);
+  addSphere(bow, goldMat, 0.032, 0.032, 0.032, -0.41, -0.09, 0);
+  addCylinder(bow, stringMat, 0.007, 0.82, 0, -0.09, 0, 0, Math.PI / 2);
+  // Nocked arrow resting across the bow.
+  addCylinder(bow, goldMat, 0.01, 0.62, 0, 0.08, 0.02, Math.PI / 2, 0);
+  addCone(bow, goldMat, 0.024, 0.07, 0, 0.08, -0.3, -Math.PI / 2, 0);
+  leftForearm.add(bow);
+}
+
+/** Build the sadhu jata bun, flowing beard, rudraksha mala, and brass kamandal for Drona. */
+function attachDronaGear(
+  rig: THREE.Group,
+  rightForearm: THREE.Group,
+  hairMat: THREE.Material,
+  sashMat: THREE.Material,
+) {
+  const beardMat = new THREE.MeshStandardMaterial({
+    color: 0xe6dfd3,
+    roughness: 0.9,
+  });
+  const rudrakshaMat = new THREE.MeshStandardMaterial({
+    color: 0x4e2918,
+    roughness: 0.85,
+  });
+  const kamandalMat = new THREE.MeshStandardMaterial({
+    color: 0xcf8434,
+    metalness: 0.72,
+    roughness: 0.34,
+  });
+  const tilakMat = new THREE.MeshStandardMaterial({
+    color: 0xf6efe2,
+    roughness: 0.6,
+  });
+
+  // Jata (topknot bun) + silver hair strands + white tilak on brow.
+  addSphere(rig, hairMat, 0.115, 0.12, 0.115, 0, 2.13, 0.03);
+  addCylinder(rig, sashMat, 0.075, 0.035, 0, 2.05, 0.03);
+  addBox(rig, tilakMat, 0.12, 0.022, 0.02, 0, 1.93, -0.2);
+
+  // Flowing sage moustache and beard.
+  addBox(rig, beardMat, 0.16, 0.035, 0.04, 0, 1.81, -0.2);
+  addCone(rig, beardMat, 0.11, 0.28, 0, 1.69, -0.18, Math.PI + 0.12, 0);
+
+  // Rudraksha bead necklace (mala) around collar.
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2;
+    addSphere(
+      rig,
+      rudrakshaMat,
+      0.03,
+      0.03,
+      0.03,
+      Math.sin(a) * 0.17,
+      1.63 + Math.cos(a) * 0.02,
+      Math.cos(a) * 0.17,
+    );
+  }
+
+  // Brass kamandal carried by its arched handle in Drona's right hand.
+  const kamandal = new THREE.Group();
+  kamandal.position.set(0.02, -0.31, -0.02);
+  addSphere(kamandal, kamandalMat, 0.11, 0.09, 0.11, 0, -0.15, 0);
+  addCylinder(kamandal, kamandalMat, 0.045, 0.06, 0, -0.06, 0);
+  addCylinder(kamandal, kamandalMat, 0.062, 0.02, 0, -0.03, 0);
+  addCylinder(kamandal, kamandalMat, 0.018, 0.08, 0, -0.11, -0.11, -0.7, 0);
+  const handle = new THREE.Mesh(
+    new THREE.TorusGeometry(0.085, 0.013, 6, 14, Math.PI),
+    kamandalMat,
+  );
+  handle.position.y = -0.03;
+  handle.castShadow = true;
+  kamandal.add(handle);
+  rightForearm.add(kamandal);
+}
+
+/** Build Hulk-style muscular traps, brow, armlets, and torn dhoti accents for Bheema. */
+function attachBheemaDetails(
+  rig: THREE.Group,
+  skinMat: THREE.Material,
+  hairMat: THREE.Material,
+  pantsMat: THREE.Material,
+  sashMat: THREE.Material,
+  leftArm: THREE.Group,
+  rightArm: THREE.Group,
+) {
+  // Sculpted Hulk traps, deltoids, and chest bulk visible from behind and sides.
+  addSphere(rig, skinMat, 0.18, 0.13, 0.16, -0.22, 1.56, 0.02);
+  addSphere(rig, skinMat, 0.18, 0.13, 0.16, 0.22, 1.56, 0.02);
+  addSphere(rig, skinMat, 0.22, 0.14, 0.16, 0, 1.62, 0.04);
+  addSphere(rig, skinMat, 0.17, 0.14, 0.14, -0.15, 1.44, -0.14);
+  addSphere(rig, skinMat, 0.17, 0.14, 0.14, 0.15, 1.44, -0.14);
+
+  // Heavy brow + fierce wild hair + curled moustache.
+  addBox(rig, hairMat, 0.24, 0.042, 0.06, 0, 1.94, -0.19);
+  addBox(rig, hairMat, 0.11, 0.03, 0.035, -0.065, 1.81, -0.2, 0, 0, 0.24);
+  addBox(rig, hairMat, 0.11, 0.03, 0.035, 0.065, 1.81, -0.2, 0, 0, -0.24);
+  addSphere(rig, hairMat, 0.24, 0.15, 0.24, 0, 1.98, 0.02);
+
+  // Torn warrior dhoti hem + golden waist buckle.
+  addCylinder(rig, pantsMat, 0.34, 0.24, 0, 0.85, 0);
+  addBox(rig, sashMat, 0.16, 0.16, 0.06, 0, 0.98, 0.2);
+
+  // Gold bajuband armlets on Bheema's thick upper arms.
+  for (const arm of [leftArm, rightArm]) {
+    addCylinder(arm, goldMat, 0.105, 0.055, 0, -0.14, 0);
+  }
 }
 
 function makePlayer(style: RunnerStyle): PlayerRig {
   const group = new THREE.Group();
   const rig = new THREE.Group();
+  rig.scale.setScalar(style.scale);
   group.add(rig);
+
+  // Soft ground contact shadow that shrinks and fades as the runner leaps.
+  const shadowMat = new THREE.MeshBasicMaterial({
+    color: 0x090605,
+    transparent: true,
+    opacity: 0.42,
+    depthWrite: false,
+  });
+  const shadow = new THREE.Mesh(new THREE.CircleGeometry(0.46 * style.scale, 18), shadowMat);
+  shadow.rotation.x = -Math.PI / 2;
+  shadow.position.y = 0.025;
+  group.add(shadow);
 
   const skinMat = new THREE.MeshStandardMaterial({
     color: style.skin,
@@ -386,7 +573,7 @@ function makePlayer(style: RunnerStyle): PlayerRig {
   });
   const tunicMat = new THREE.MeshStandardMaterial({
     color: style.tunic,
-    roughness: 0.7,
+    roughness: 0.72,
   });
   const pantsMat = new THREE.MeshStandardMaterial({
     color: style.pants,
@@ -394,165 +581,203 @@ function makePlayer(style: RunnerStyle): PlayerRig {
   });
   const sashMat = new THREE.MeshStandardMaterial({
     color: style.sash,
-    roughness: 0.6,
-    emissive: new THREE.Color(style.sash).multiplyScalar(0.25),
+    roughness: 0.58,
+    emissive: new THREE.Color(style.sash).multiplyScalar(0.22),
     emissiveIntensity: 0.6,
   });
   const hairMat = new THREE.MeshStandardMaterial({
     color: style.hair,
     roughness: 0.9,
   });
+  const sandalMat = new THREE.MeshStandardMaterial({
+    color: 0x3b2618,
+    roughness: 0.88,
+  });
 
   const torso = new THREE.Mesh(
-    new THREE.CapsuleGeometry(0.26, 0.5, 6, 12),
+    new THREE.CapsuleGeometry(0.25, 0.48, 6, 12),
     tunicMat,
   );
   torso.position.y = 1.28;
+  torso.scale.set(style.chestScale, 1, style.bareChest ? 1.12 : 0.94);
   torso.castShadow = true;
   rig.add(torso);
 
-  // Cloth over one shoulder — a small nod to a kurta's drape.
-  addBox(rig, sashMat, 0.13, 0.62, 0.06, -0.13, 1.34, -0.2, 0, 0, -0.34);
+  if (!style.bareChest) {
+    // Flared kurta / dhoti hem + draped shoulder cloth.
+    addCylinder(rig, tunicMat, 0.29, 0.24, 0, 0.93, 0);
+    addBox(rig, sashMat, 0.13, 0.62, 0.06, -0.13, 1.34, -0.18, 0, 0, -0.34);
+  }
 
-  const belt = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.12, 0.34), sashMat);
+  const belt = new THREE.Mesh(
+    new THREE.BoxGeometry(0.5 * style.chestScale, 0.12, 0.36),
+    sashMat,
+  );
   belt.position.y = 0.98;
   rig.add(belt);
 
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.21, 16, 12), skinMat);
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.205, 16, 12), skinMat);
   head.position.y = 1.88;
   head.castShadow = true;
   rig.add(head);
 
-  addSphere(rig, skinMat, 0.055, 0.045, 0.045, 0.2, 1.89, 0);
-  addSphere(rig, skinMat, 0.055, 0.045, 0.045, -0.2, 1.89, 0);
-  addSphere(rig, skinMat, 0.045, 0.055, 0.06, 0, 1.85, -0.2);
+  addSphere(rig, skinMat, 0.052, 0.045, 0.045, 0.195, 1.89, 0);
+  addSphere(rig, skinMat, 0.052, 0.045, 0.045, -0.195, 1.89, 0);
+  addSphere(rig, skinMat, 0.042, 0.052, 0.058, 0, 1.85, -0.195);
 
   const hairCap = new THREE.Mesh(
     new THREE.SphereGeometry(
-      0.22,
+      0.215,
       14,
       10,
       0,
       Math.PI * 2,
       0,
-      Math.PI * 0.55,
+      Math.PI * 0.56,
     ),
     hairMat,
   );
   hairCap.position.y = 1.9;
   rig.add(hairCap);
 
-  if (style.braid) {
-    addCylinder(rig, hairMat, 0.06, 0.17, 0, 1.66, 0.19, 0.12);
-    addCylinder(rig, hairMat, 0.055, 0.17, 0.02, 1.5, 0.22, 0.16);
-    addCylinder(rig, hairMat, 0.048, 0.17, 0.04, 1.34, 0.25, 0.2);
-    addSphere(rig, sashMat, 0.06, 0.045, 0.06, 0.05, 1.25, 0.27);
-  }
-
-  if (style.headgear === "turban") {
-    const turbanMat = new THREE.MeshStandardMaterial({
-      color: style.headgearColor ?? 0xf2b93c,
-      roughness: 0.78,
-    });
-    addCylinder(rig, turbanMat, 0.275, 0.14, 0, 1.96, 0);
-    addSphere(rig, turbanMat, 0.28, 0.2, 0.28, 0, 2.05, 0);
-    addSphere(rig, turbanMat, 0.19, 0.14, 0.19, -0.12, 2.01, 0.04);
-    addSphere(rig, turbanMat, 0.09, 0.09, 0.09, 0.18, 2.02, 0.13);
-    addSphere(rig, goldMat, 0.045, 0.055, 0.045, 0.2, 2.12, 0.13);
-  } else if (style.headgear === "cap") {
-    const capMat = new THREE.MeshStandardMaterial({
-      color: style.headgearColor ?? 0x2f5aa8,
-      roughness: 0.68,
-    });
-    addSphere(rig, capMat, 0.225, 0.13, 0.225, 0, 2.0, 0);
-    addBox(rig, capMat, 0.4, 0.035, 0.2, 0, 1.95, -0.17);
-    addSphere(rig, goldMat, 0.035, 0.035, 0.035, 0, 2.12, 0);
-  }
-
-  if (style.mustache) {
-    addBox(rig, hairMat, 0.1, 0.028, 0.03, -0.06, 1.81, -0.2, 0, 0, 0.22);
-    addBox(rig, hairMat, 0.1, 0.028, 0.03, 0.06, 1.81, -0.2, 0, 0, -0.22);
-  }
-
-  const legGeo = new THREE.CapsuleGeometry(0.085, 0.48, 4, 8);
-  const shoeGeo = new THREE.BoxGeometry(0.17, 0.09, 0.26);
+  const thighGeo = new THREE.CapsuleGeometry(0.084 * style.limbScale, 0.24, 4, 8);
+  const shinGeo = new THREE.CapsuleGeometry(0.072 * style.limbScale, 0.24, 4, 8);
+  const shoeGeo = new THREE.BoxGeometry(
+    0.16 * style.limbScale,
+    0.085,
+    0.25 * style.limbScale,
+  );
 
   function makeLeg(side: number) {
-    const pivot = new THREE.Group();
-    pivot.position.set(side * 0.13, 0.8, 0);
+    const hip = new THREE.Group();
+    hip.position.set(side * 0.13 * style.chestScale, 0.84, 0);
 
-    const leg = new THREE.Mesh(legGeo, pantsMat);
-    leg.position.y = -0.33;
-    leg.castShadow = true;
+    const thigh = new THREE.Mesh(thighGeo, pantsMat);
+    thigh.position.y = -0.18;
+    thigh.castShadow = true;
 
-    const shoe = new THREE.Mesh(shoeGeo, hairMat);
-    shoe.position.set(0, -0.64, 0.05);
+    const knee = new THREE.Group();
+    knee.position.set(0, -0.36, 0);
+
+    const shinMat = style.bareChest ? skinMat : pantsMat;
+    const shin = new THREE.Mesh(shinGeo, shinMat);
+    shin.position.y = -0.18;
+    shin.castShadow = true;
+
+    const footMat = style.bareChest ? skinMat : sandalMat;
+    const shoe = new THREE.Mesh(shoeGeo, footMat);
+    shoe.position.set(0, -0.38, -0.04);
     shoe.castShadow = true;
 
-    pivot.add(leg, shoe);
-    rig.add(pivot);
-    return pivot;
+    knee.add(shin, shoe);
+    hip.add(thigh, knee);
+    rig.add(hip);
+    return { hip, knee };
   }
 
-  const leftLeg = makeLeg(-1);
-  const rightLeg = makeLeg(1);
+  const leftLegParts = makeLeg(-1);
+  const rightLegParts = makeLeg(1);
 
-  const armGeo = new THREE.CapsuleGeometry(0.07, 0.4, 4, 8);
+  const upperArmGeo = new THREE.CapsuleGeometry(
+    0.068 * style.limbScale,
+    0.2,
+    4,
+    8,
+  );
+  const forearmGeo = new THREE.CapsuleGeometry(
+    0.058 * style.limbScale,
+    0.19,
+    4,
+    8,
+  );
 
   function makeArm(side: number) {
-    const pivot = new THREE.Group();
-    pivot.position.set(side * 0.34, 1.5, 0);
+    const shoulder = new THREE.Group();
+    shoulder.position.set(side * 0.33 * style.shoulderScale, 1.5, 0);
 
-    const arm = new THREE.Mesh(armGeo, tunicMat);
-    arm.position.y = -0.28;
-    arm.castShadow = true;
+    const upperArm = new THREE.Mesh(upperArmGeo, tunicMat);
+    upperArm.position.y = -0.15;
+    upperArm.castShadow = true;
 
-    const hand = new THREE.Mesh(new THREE.SphereGeometry(0.075, 8, 8), skinMat);
-    hand.position.y = -0.55;
+    const elbow = new THREE.Group();
+    elbow.position.set(0, -0.29, 0);
 
-    pivot.add(arm, hand);
-    rig.add(pivot);
-    return pivot;
+    const forearmMat = style.id === "arjun" ? tunicMat : skinMat;
+    const forearm = new THREE.Mesh(forearmGeo, forearmMat);
+    forearm.position.y = -0.14;
+    forearm.castShadow = true;
+
+    const hand = new THREE.Mesh(
+      new THREE.SphereGeometry(0.072 * style.limbScale, 8, 8),
+      skinMat,
+    );
+    hand.position.y = -0.29;
+
+    if (style.id === "arjun") {
+      // Gold archery bracer on forearm.
+      addCylinder(elbow, goldMat, 0.066, 0.14, 0, -0.18, 0);
+    }
+
+    elbow.add(forearm, hand);
+    shoulder.add(upperArm, elbow);
+    rig.add(shoulder);
+    return { shoulder, elbow };
   }
 
-  const leftArm = makeArm(-1);
-  const rightArm = makeArm(1);
+  const leftArmParts = makeArm(-1);
+  const rightArmParts = makeArm(1);
 
-  if (style.bat) {
-    const batMat = new THREE.MeshStandardMaterial({
-      color: 0xe3c48d,
-      roughness: 0.72,
-    });
-    const bat = new THREE.Group();
-    addCylinder(bat, hairMat, 0.035, 0.32, 0, 0.06, 0);
-    addBox(bat, batMat, 0.13, 0.52, 0.07, 0, -0.34, 0);
-    addBox(bat, sashMat, 0.135, 0.04, 0.075, 0, -0.11, 0);
-    bat.position.set(0.12, -0.5, 0.04);
-    bat.rotation.set(-1.2, 0, -0.22);
-    rightArm.add(bat);
+  if (style.id === "arjun") {
+    attachArjunGear(rig, leftArmParts.elbow, sashMat, hairMat);
+  } else if (style.id === "drona") {
+    attachDronaGear(rig, rightArmParts.elbow, hairMat, sashMat);
+  } else {
+    attachBheemaDetails(
+      rig,
+      skinMat,
+      hairMat,
+      pantsMat,
+      sashMat,
+      leftArmParts.shoulder,
+      rightArmParts.shoulder,
+    );
   }
 
-  // Saffron scarf streaming behind the runner (toward the camera).
+  // Flowing saffron cloth/scarf trailing behind Arjun & Drona toward the camera.
   const scarfParts: THREE.Mesh[] = [];
-  if (style.scarf) {
-    const scarfGeo = new THREE.BoxGeometry(0.5, 0.07, 0.2);
+  if (style.id !== "bheema") {
+    const scarfGeo = new THREE.BoxGeometry(0.38, 0.055, 0.22);
     for (let i = 0; i < 3; i++) {
       const part = new THREE.Mesh(scarfGeo, sashMat);
-      part.position.set(0, 1.62 - i * 0.02, 0.16 + i * 0.22);
-      part.scale.x = 1 - i * 0.18;
+      part.position.set(-0.08, 1.58 - i * 0.035, 0.18 + i * 0.2);
+      part.scale.x = 1 - i * 0.2;
       rig.add(part);
       scarfParts.push(part);
     }
   }
 
   const emblem = new THREE.Mesh(
-    new THREE.TorusGeometry(0.09, 0.025, 6, 16),
+    new THREE.TorusGeometry(0.095, 0.024, 6, 16),
     goldMat,
   );
-  emblem.position.set(0, 1.33, 0.18);
+  emblem.position.set(0, 1.33, 0.21);
   rig.add(emblem);
 
-  return { group, rig, leftLeg, rightLeg, leftArm, rightArm, scarfParts };
+  return {
+    group,
+    rig,
+    leftLeg: leftLegParts.hip,
+    rightLeg: rightLegParts.hip,
+    leftKnee: leftLegParts.knee,
+    rightKnee: rightLegParts.knee,
+    leftArm: leftArmParts.shoulder,
+    rightArm: rightArmParts.shoulder,
+    leftElbow: leftArmParts.elbow,
+    rightElbow: rightArmParts.elbow,
+    scarfParts,
+    emblem,
+    shadow,
+  };
 }
 
 let runnerIndex = Math.max(
@@ -596,10 +821,12 @@ const chakras: Chakra[] = [];
 const player = {
   lane: 1,
   x: 0,
+  vx: 0,
   y: 0,
   vy: 0,
   onGround: true,
   sliding: 0,
+  landSquash: 0,
   run: 0,
 };
 
@@ -1605,10 +1832,12 @@ function resetRun() {
 
   player.lane = 1;
   player.x = 0;
+  player.vx = 0;
   player.y = 0;
   player.vy = 0;
   player.onGround = true;
   player.sliding = 0;
+  player.landSquash = 0;
   player.run = 0;
 
   eraIndex = startEra;
@@ -1630,45 +1859,105 @@ function startRun() {
 
 function animatePlayer(dt: number) {
   const sliding = player.sliding > 0;
-  const targetScaleY = sliding ? 0.55 : 1;
+  player.landSquash = Math.max(0, player.landSquash - dt * 5.2);
+
+  const runnerStyle = RUNNERS[runnerIndex];
+  const baseScale = runnerStyle.scale;
+  const targetScaleY = sliding
+    ? baseScale * 0.85
+    : baseScale * (1 - player.landSquash * 0.1);
   rig.rig.scale.y += (targetScaleY - rig.rig.scale.y) * Math.min(1, dt * 18);
 
-  const targetLean = sliding ? -0.5 : 0;
+  const targetLean = sliding ? 0.68 : player.onGround ? -0.14 : -0.06;
   rig.rig.rotation.x +=
     (targetLean - rig.rig.rotation.x) * Math.min(1, dt * 14);
 
-  rig.rig.position.y =
-    player.onGround && !sliding ? Math.abs(Math.sin(player.run)) * 0.055 : 0;
+  // Subtle banking and yaw into lane switches.
+  const targetBank = THREE.MathUtils.clamp(-player.vx * 0.024, -0.24, 0.24);
+  rig.rig.rotation.z += (targetBank - rig.rig.rotation.z) * Math.min(1, dt * 14);
+  rig.rig.rotation.y +=
+    (THREE.MathUtils.clamp(-player.vx * 0.014, -0.16, 0.16) -
+      rig.rig.rotation.y) *
+    Math.min(1, dt * 12);
+
+  const targetY = sliding
+    ? -0.52
+    : player.onGround
+      ? Math.abs(Math.sin(player.run)) * 0.065 - player.landSquash * 0.12
+      : 0;
+  rig.rig.position.y += (targetY - rig.rig.position.y) * Math.min(1, dt * 18);
+
+  const smooth = Math.min(1, dt * 18);
+  const lerpJoint = (
+    joint: THREE.Group,
+    targetX: number,
+    targetZ = 0,
+  ) => {
+    joint.rotation.x += (targetX - joint.rotation.x) * smooth;
+    joint.rotation.z += (targetZ - joint.rotation.z) * smooth;
+  };
 
   if (!player.onGround) {
-    rig.leftLeg.rotation.x = -0.9;
-    rig.rightLeg.rotation.x = 0.4;
-    rig.leftArm.rotation.x = -0.5;
-    rig.rightArm.rotation.x = -0.7;
+    lerpJoint(rig.leftLeg, 0.85);
+    lerpJoint(rig.leftKnee, -1.25);
+    lerpJoint(rig.rightLeg, -0.55);
+    lerpJoint(rig.rightKnee, -0.45);
+    lerpJoint(rig.leftArm, 0.55, -0.25);
+    lerpJoint(rig.leftElbow, 0.9);
+    lerpJoint(rig.rightArm, -0.45, 0.25);
+    lerpJoint(rig.rightElbow, 0.65);
   } else if (sliding) {
-    rig.leftLeg.rotation.x = -0.6;
-    rig.rightLeg.rotation.x = 0.3;
-    rig.leftArm.rotation.x = 0.5;
-    rig.rightArm.rotation.x = 0.6;
+    lerpJoint(rig.leftLeg, 1.15);
+    lerpJoint(rig.leftKnee, -0.22);
+    lerpJoint(rig.rightLeg, 0.25);
+    lerpJoint(rig.rightKnee, -1.35);
+    lerpJoint(rig.leftArm, -0.45, -0.32);
+    lerpJoint(rig.leftElbow, 0.5);
+    lerpJoint(rig.rightArm, 0.4, 0.3);
+    lerpJoint(rig.rightElbow, 0.75);
   } else {
-    const swing = Math.sin(player.run) * 0.85;
-    rig.leftLeg.rotation.x = swing;
-    rig.rightLeg.rotation.x = -swing;
-    rig.leftArm.rotation.x = -swing * 0.75;
-    rig.rightArm.rotation.x = swing * 0.75;
+    const swing = Math.sin(player.run) * 0.88;
+    lerpJoint(rig.leftLeg, swing);
+    lerpJoint(rig.leftKnee, -Math.max(0, -swing) * 1.15 - 0.12);
+    lerpJoint(rig.rightLeg, -swing);
+    lerpJoint(rig.rightKnee, -Math.max(0, swing) * 1.15 - 0.12);
+
+    const armCarry = runnerStyle.id === "drona" ? 0.35 : 0;
+    lerpJoint(rig.leftArm, -swing * 0.72, -0.08);
+    lerpJoint(rig.leftElbow, 0.95 + Math.max(0, -swing) * 0.35);
+    lerpJoint(rig.rightArm, swing * 0.65 + armCarry, 0.08);
+    lerpJoint(
+      rig.rightElbow,
+      runnerStyle.id === "drona" ? 1.15 : 0.95 + Math.max(0, swing) * 0.35,
+    );
   }
 
   rig.scarfParts.forEach((part, i) => {
-    part.rotation.z = Math.sin(player.run * 0.8 + i * 0.8) * 0.14;
+    const wave = player.run * 0.85 + i * 0.9;
+    part.rotation.z =
+      Math.sin(wave) * 0.16 + THREE.MathUtils.clamp(player.vx * 0.015, -0.2, 0.2);
+    part.rotation.x = Math.cos(wave * 0.7) * 0.1;
   });
+
+  // Spin the golden chakra emblem on the runner's back and scale ground shadow with height.
+  rig.emblem.rotation.z += dt * (timeSlip > 0 ? 7.5 : 2.2);
+  rig.emblem.scale.setScalar(timeSlip > 0 ? 1.25 : 1);
+
+  const shadowScale = Math.max(0.45, 1 - player.y * 0.22);
+  rig.shadow.position.y = -player.y + 0.025;
+  rig.shadow.scale.setScalar(shadowScale);
+  (rig.shadow.material as THREE.MeshBasicMaterial).opacity =
+    0.42 * shadowScale;
 }
 
 function updatePlayer(dt: number) {
   const speed = Math.min(MAX_SPEED, START_SPEED + distance * SPEED_GAIN);
   player.run += dt * (6 + speed * 0.22);
 
+  const prevX = player.x;
   const targetX = LANES[player.lane];
   player.x += (targetX - player.x) * Math.min(1, dt * 14);
+  player.vx = dt > 0 ? (player.x - prevX) / dt : 0;
 
   if (!player.onGround) {
     player.vy -= GRAVITY * dt;
@@ -1676,6 +1965,7 @@ function updatePlayer(dt: number) {
     if (player.y === 0) {
       player.onGround = true;
       player.vy = 0;
+      player.landSquash = 1;
     }
   }
 
