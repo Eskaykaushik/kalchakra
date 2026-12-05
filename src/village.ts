@@ -50,6 +50,7 @@ export interface VillageEra {
   sunGlowColor: THREE.Color;
   sunGlowOpacity: number;
   sunGlowScale: number;
+  lampGlowOpacity: number;
 }
 
 export const VILLAGE_ERAS: VillageEra[] = [
@@ -73,13 +74,14 @@ export const VILLAGE_ERAS: VillageEra[] = [
     cloudOpacity: 0.48,
     dustOpacity: 0.5,
     rainOpacity: 0,
-    puddleOpacity: 0.72,
+    puddleOpacity: 0.22,
     wetness: 0.14,
     groundTint: new THREE.Color(0xffffff),
     puddleColor: new THREE.Color(0x5a5c52),
     sunGlowColor: new THREE.Color(0xffe6b8),
     sunGlowOpacity: 0.55,
     sunGlowScale: 19,
+    lampGlowOpacity: 0.06,
   },
   {
     name: "MONSOON STREET",
@@ -101,13 +103,14 @@ export const VILLAGE_ERAS: VillageEra[] = [
     cloudOpacity: 0.92,
     dustOpacity: 0.04,
     rainOpacity: 0.62,
-    puddleOpacity: 0.98,
+    puddleOpacity: 0.95,
     wetness: 1,
     groundTint: new THREE.Color(0xc7d1c9),
     puddleColor: new THREE.Color(0x4a5450),
     sunGlowColor: new THREE.Color(0xd8e2df),
     sunGlowOpacity: 0.06,
     sunGlowScale: 13,
+    lampGlowOpacity: 0.34,
   },
   {
     name: "DUSK BAZAAR",
@@ -129,13 +132,14 @@ export const VILLAGE_ERAS: VillageEra[] = [
     cloudOpacity: 0.56,
     dustOpacity: 0.34,
     rainOpacity: 0,
-    puddleOpacity: 0.7,
+    puddleOpacity: 0.28,
     wetness: 0.06,
     groundTint: new THREE.Color(0xffd2a4),
     puddleColor: new THREE.Color(0x5b4b3c),
     sunGlowColor: new THREE.Color(0xffa04a),
     sunGlowOpacity: 0.92,
     sunGlowScale: 31,
+    lampGlowOpacity: 0.72,
   },
 ];
 
@@ -213,12 +217,15 @@ function speckle(
   colors: string[],
   count: number,
   maxSize = 3,
+  alpha = 1,
 ): void {
+  g.globalAlpha = alpha;
   for (let i = 0; i < count; i++) {
     g.fillStyle = colors[(Math.random() * colors.length) | 0];
-    const s = 1 + Math.random() * maxSize;
+    const s = 0.75 + Math.random() * maxSize;
     g.fillRect(Math.random() * size, Math.random() * size, s, s);
   }
+  g.globalAlpha = 1;
 }
 
 function drawCrack(
@@ -270,8 +277,9 @@ function makeRoadCanvas(anisotropy: number): THREE.CanvasTexture {
       "#7c6c55",
       "#a08a68",
     ],
-    8500,
-    2.6,
+    6500,
+    1.1,
+    0.42,
   );
 
   // Long wheel ruts, gently wandering down the street.
@@ -330,7 +338,7 @@ function makeRoadCanvas(anisotropy: number): THREE.CanvasTexture {
       "rgba(35,28,22,0.3)",
     );
   }
-  speckle(g, size, ["#b6a281", "#3d3328"], 1800, 1.8);
+  speckle(g, size, ["#b6a281", "#3d3328"], 1400, 0.9, 0.35);
 
   return texOf(canvas, 1, 24, anisotropy);
 }
@@ -353,8 +361,9 @@ function makeDirtCanvas(anisotropy: number): THREE.CanvasTexture {
     g,
     size,
     ["#a58f6b", "#6f5d44", "#b19a72", "#5f4f3a", "#8f7a57"],
-    7500,
-    3,
+    6000,
+    1.3,
+    0.42,
   );
 
   // Dry straw, twigs and tiny green weeds.
@@ -378,7 +387,7 @@ function makeDirtCanvas(anisotropy: number): THREE.CanvasTexture {
       "rgba(55,43,30,0.22)",
     );
   }
-  speckle(g, size, ["#b9b2a0", "#857c69"], 900, 2.2);
+  speckle(g, size, ["#b9b2a0", "#857c69"], 700, 1.0, 0.35);
 
   return texOf(canvas, 5, 22, anisotropy);
 }
@@ -1133,6 +1142,7 @@ export class Village {
   private ambient!: THREE.AmbientLight;
   private readonly lightTarget = new THREE.Object3D();
   private sunSprite!: THREE.Sprite;
+  private lampGlowMat!: THREE.SpriteMaterial;
   private cloudMat!: THREE.SpriteMaterial;
   private readonly clouds: THREE.Sprite[] = [];
   private readonly segments: THREE.Group[] = [];
@@ -1174,6 +1184,19 @@ export class Village {
 
     this.root.name = "village";
     scene.add(this.root);
+
+    this.lampGlowMat = new THREE.SpriteMaterial({
+      map: makeSoftTexture(64, [
+        [0, "rgba(255,244,210,1)"],
+        [0.25, "rgba(255,186,92,0.68)"],
+        [1, "rgba(255,130,30,0)"],
+      ]),
+      color: 0xffcf7a,
+      transparent: true,
+      opacity: 0.06,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
 
     this.fog = new THREE.Fog(0xc9ad83, 32, 150);
     scene.fog = this.fog;
@@ -1425,6 +1448,10 @@ export class Village {
     this.dust.visible = this.dustMat.opacity > 0.015;
     this.rain.visible = this.rainMat.opacity > 0.015;
 
+    this.lampGlowMat.opacity += (era.lampGlowOpacity - this.lampGlowMat.opacity) * k;
+    this.m.bulb.emissiveIntensity +=
+      (0.55 + era.lampGlowOpacity * 3.4 - this.m.bulb.emissiveIntensity) * k;
+
     this.sunSprite.material.color.lerp(era.sunGlowColor, k);
     this.sunSprite.material.opacity +=
       (era.sunGlowOpacity - this.sunSprite.material.opacity) * k;
@@ -1574,7 +1601,10 @@ export class Village {
       let cursor = -0.35;
       while (cursor > -SEGMENT_LENGTH + 2.0) {
         const width = 4.0 + rng() * 4.6;
-        const usable = Math.min(width, Math.max(0, -cursor - 2.2));
+        const usable = Math.min(
+          width,
+          Math.max(0, SEGMENT_LENGTH + cursor - 2.0),
+        );
         if (usable < 3.0) break;
         const center = cursor - usable / 2;
         this.addLot(batch, side, center, usable, rng);
@@ -1592,7 +1622,7 @@ export class Village {
       }
 
       this.addStreetFurniture(batch, side, rng);
-      this.addPole(batch, side, 0);
+      this.addPole(batch, group, side, 0);
     }
 
     this.addWires(group);
@@ -2633,20 +2663,21 @@ export class Village {
     }
 
     const leaves = [this.m.leaf1, this.m.leaf2, this.m.leaf3];
-    const blobs = banyan ? 10 : 7;
-    const spread = (banyan ? 2.9 : 2.1) * scale;
+    const blobs = banyan ? 14 : 11;
+    const spread = (banyan ? 2.75 : 2.0) * scale;
     for (let i = 0; i < blobs; i++) {
-      const ang = (i / blobs) * Math.PI * 2 + rng() * 0.5;
-      const rad = (banyan ? 0.4 : 0.12) * spread + rng() * spread * 0.65;
-      const s = (0.85 + rng() * 0.85) * scale;
+      const ang = (i / blobs) * Math.PI * 2 + rng() * 0.45;
+      const inner = i % 3 === 0 ? 0.12 : 0.42;
+      const rad = inner * spread + rng() * spread * 0.48;
+      const s = (0.62 + rng() * 0.62) * scale;
       batchSphere(
         batch,
         leaves[(rng() * leaves.length) | 0],
-        s,
-        s * (0.72 + rng() * 0.35),
-        s,
+        s * (0.95 + rng() * 0.25),
+        s * (0.66 + rng() * 0.28),
+        s * (0.95 + rng() * 0.25),
         x + Math.cos(ang) * rad,
-        trunkH + (banyan ? 0.2 : 0.55) + rng() * 1.5 * scale,
+        trunkH + (banyan ? 0.18 : 0.42) + rng() * 1.35 * scale,
         z + Math.sin(ang) * rad,
       );
     }
@@ -3084,7 +3115,12 @@ export class Village {
     batchShadow(batch, this.m.contact, x, z, 1.7 * s, 2.4 * s);
   }
 
-  private addPole(batch: Batch, side: number, z: number): void {
+  private addPole(
+    batch: Batch,
+    group: THREE.Group,
+    side: number,
+    z: number,
+  ): void {
     const x = side * 6.48;
     batchCyl(batch, this.m.concrete, 0.13, 6.7, x, 3.35, z);
     batchCyl(batch, this.m.concrete, 0.21, 0.22, x, 0.11, z);
@@ -3126,6 +3162,12 @@ export class Village {
       5.64,
       z,
     );
+    const lampX = x - side * 0.96;
+    batchSphere(batch, this.m.bulb, 0.08, 0.05, 0.08, lampX, 5.58, z);
+    const halo = new THREE.Sprite(this.lampGlowMat);
+    halo.position.set(lampX, 5.55, z);
+    halo.scale.set(2.4, 2.4, 1);
+    group.add(halo);
   }
 
   private addWires(group: THREE.Group): void {

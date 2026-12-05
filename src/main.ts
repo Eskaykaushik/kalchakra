@@ -82,8 +82,10 @@ stage.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
 
-const BASE_FOV = 60;
-const BASE_CAMERA_Z = 8.2;
+const BASE_FOV = 58;
+const BASE_CAMERA_Z = 6.9;
+const BASE_CAMERA_Y = 3.65;
+let baseFov = BASE_FOV;
 let cameraZ = BASE_CAMERA_Z;
 
 const camera = new THREE.PerspectiveCamera(
@@ -101,13 +103,14 @@ function updateViewportLayout() {
 
   if (aspect < 1) {
     const t = Math.min(1, Math.max(0, (1 - aspect) / 0.58));
-    camera.fov = BASE_FOV + t * 22;
-    cameraZ = BASE_CAMERA_Z + t * 1.4;
+    baseFov = BASE_FOV + t * 24;
+    cameraZ = BASE_CAMERA_Z + t * 2.1;
   } else {
-    camera.fov = BASE_FOV;
+    baseFov = BASE_FOV;
     cameraZ = BASE_CAMERA_Z;
   }
 
+  camera.fov = baseFov;
   camera.aspect = aspect;
   camera.updateProjectionMatrix();
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
@@ -115,8 +118,8 @@ function updateViewportLayout() {
 }
 
 updateViewportLayout();
-camera.position.set(0, 4.5, cameraZ);
-camera.lookAt(0, 1.4, -12);
+camera.position.set(0, BASE_CAMERA_Y, cameraZ);
+camera.lookAt(0, 1.35, -13);
 
 // The street, sky, lighting and weather are all owned by the village.
 const village = new Village(scene, renderer, camera);
@@ -2216,7 +2219,7 @@ function die() {
 
   state = "dead";
   timeSlip = 0;
-  document.body.classList.remove("timeslip");
+  document.body.classList.remove("timeslip", "fast");
   shake = 0.55;
 
   best = Math.max(best, Math.floor(distance));
@@ -2263,7 +2266,7 @@ function resetRun() {
   eraIndex = startEra;
   eraEl.textContent = village.eras[eraIndex].name;
   village.setEra(eraIndex, true);
-  document.body.classList.remove("timeslip");
+  document.body.classList.remove("timeslip", "fast");
   overlayEl.classList.add("hidden");
   gameoverEl.classList.add("hidden");
 
@@ -2603,9 +2606,25 @@ function updateEra() {
 }
 
 function updateCamera(dt: number) {
-  const targetX = player.x * 0.32;
-  camera.position.x += (targetX - camera.position.x) * Math.min(1, dt * 4);
-  camera.position.y = 4.5 + player.y * 0.12;
+  const speed = Math.min(MAX_SPEED, START_SPEED + distance * SPEED_GAIN);
+  const speedFrac =
+    state === "running"
+      ? Math.min(1, Math.max(0, (speed - START_SPEED) / (MAX_SPEED - START_SPEED)))
+      : 0;
+  document.body.classList.toggle(
+    "fast",
+    state === "running" && speedFrac > 0.45 && timeSlip === 0,
+  );
+
+  const targetFov = baseFov + (timeSlip > 0 ? -4 : speedFrac * 5.5);
+  if (Math.abs(camera.fov - targetFov) > 0.05) {
+    camera.fov += (targetFov - camera.fov) * Math.min(1, dt * 6);
+    camera.updateProjectionMatrix();
+  }
+
+  const targetX = player.x * 0.34;
+  camera.position.x += (targetX - camera.position.x) * Math.min(1, dt * 4.5);
+  camera.position.y = BASE_CAMERA_Y + player.y * 0.14;
   camera.position.z = cameraZ;
 
   if (shake > 0) {
@@ -2614,7 +2633,7 @@ function updateCamera(dt: number) {
     shake = Math.max(0, shake - dt * 2);
   }
 
-  camera.lookAt(player.x * 0.18, 1.4, -12);
+  camera.lookAt(player.x * 0.18, 1.35, -13);
 }
 
 function updateRun(dt: number) {
