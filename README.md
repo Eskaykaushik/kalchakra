@@ -76,12 +76,22 @@ npm run preview
 
 ```
 kalchakra/
-  index.html        HUD, overlays, styling
-  src/main.ts       gameplay, runners, obstacles, spawner, collisions, loop
-  src/village.ts    procedural street, buildings, props, weather, eras
+  index.html              HUD, overlays, styling
+  src/main.ts             gameplay, runners, obstacles, spawner, collisions, loop
+  src/village.ts          procedural street, buildings, props, weather, eras
+  public/models/          optional rigged .glb runners (arjun, drona, bheema)
+  public/draco/           bundled Draco decoder for compressed .glb models
+  docs/CHARACTER_MODELS.md
   docs/GAME_DESIGN.md
-  docs/screenshots/ captured menu, era, obstacle, and mobile views
+  docs/screenshots/       captured menu, era, obstacle, and mobile views
 ```
+
+## Custom `.glb` Runners
+
+To use rigged 3D character models instead of the procedural fallback rigs, drop
+`arjun.glb`, `drona.glb`, and `bheema.glb` into `public/models/`. See
+`docs/CHARACTER_MODELS.md` for orientation and animation clip names (`Run`,
+`Jump`, `Slide`, `Idle`).
 
 ## Dev shortcut
 

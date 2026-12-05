@@ -11,6 +11,9 @@
 
 import * as THREE from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
+import { DRACOLoader } from "three/addons/loaders/DRACOLoader.js";
+import { GLTFLoader, type GLTF } from "three/addons/loaders/GLTFLoader.js";
+import * as SkeletonUtils from "three/addons/utils/SkeletonUtils.js";
 import { Village } from "./village";
 
 // — tuning ————————————————————————————————————————————————
@@ -586,6 +589,16 @@ function makeLathe(
   );
 }
 
+type ModelClipKey = "run" | "jump" | "slide" | "idle";
+
+interface ModelActor {
+  pivot: THREE.Group;
+  mixer: THREE.AnimationMixer;
+  actions: Partial<Record<ModelClipKey, THREE.AnimationAction>>;
+  activeKey: ModelClipKey | null;
+  emblem: THREE.Mesh;
+}
+
 interface PlayerRig {
   group: THREE.Group;
   rig: THREE.Group;
@@ -600,6 +613,122 @@ interface PlayerRig {
   scarfRibbon?: { mesh: THREE.Mesh; base: Float32Array };
   emblem: THREE.Mesh;
   shadow: THREE.Mesh;
+  model?: ModelActor;
+}
+
+const dracoLoader = new DRACOLoader();
+dracoLoader.setDecoderPath(`${import.meta.env.BASE_URL}draco/`);
+
+const gltfLoader = new GLTFLoader();
+gltfLoader.setDRACOLoader(dracoLoader);
+
+const modelAssetCache = new Map<RunnerArchetype, Promise<GLTF | null>>();
+
+function loadRunnerAsset(id: RunnerArchetype): Promise<GLTF | null> {
+  const existing = modelAssetCache.get(id);
+  if (existing) return existing;
+
+  const url = `${import.meta.env.BASE_URL}models/${id}.glb`;
+  const promise = gltfLoader
+    .loadAsync(url)
+    .then((gltf) => gltf)
+    .catch(() => null);
+  modelAssetCache.set(id, promise);
+  return promise;
+}
+
+function findClip(
+  clips: THREE.AnimationClip[],
+  patterns: RegExp[],
+): THREE.AnimationClip | undefined {
+  for (const pat of patterns) {
+    const match = clips.find((clip) => pat.test(clip.name.toLowerCase()));
+    if (match) return match;
+  }
+  return undefined;
+}
+
+/** Swap the procedural fallback rig for a rigged .glb character once loaded. */
+function attachGltfActor(
+  targetRig: PlayerRig,
+  style: RunnerStyle,
+  gltf: GLTF,
+): void {
+  if (rig !== targetRig || targetRig.model) return;
+
+  const clone = SkeletonUtils.clone(gltf.scene);
+  clone.rotation.y = Math.PI; // Standard glTF/Mixamo +Z forward -> Kalchakra -Z forward.
+  clone.updateMatrixWorld(true);
+
+  const box = new THREE.Box3().setFromObject(clone);
+  const size = new THREE.Vector3();
+  const center = new THREE.Vector3();
+  box.getSize(size);
+  box.getCenter(center);
+
+  const targetHeight = 2.04 * style.scale;
+  const scale = size.y > 0.05 ? targetHeight / size.y : style.scale;
+  clone.scale.multiplyScalar(scale);
+  clone.updateMatrixWorld(true);
+
+  const scaledBox = new THREE.Box3().setFromObject(clone);
+  const scaledCenter = new THREE.Vector3();
+  scaledBox.getCenter(scaledCenter);
+  clone.position.x -= scaledCenter.x;
+  clone.position.z -= scaledCenter.z;
+  clone.position.y -= scaledBox.min.y;
+
+  clone.traverse((child) => {
+    const mesh = child as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+  });
+
+  const pivot = new THREE.Group();
+  pivot.add(clone);
+
+  const emblem = new THREE.Mesh(
+    new THREE.TorusGeometry(0.095, 0.024, 6, 16),
+    goldMat,
+  );
+  emblem.position.set(0, 1.32 * style.scale, 0.22 * style.scale);
+  pivot.add(emblem);
+
+  const mixer = new THREE.AnimationMixer(clone);
+  const clips = gltf.animations;
+  const actions: Partial<Record<ModelClipKey, THREE.AnimationAction>> = {};
+
+  const runClip =
+    findClip(clips, [/run|sprint/, /jog/, /walk/]) ?? clips[0];
+  const jumpClip = findClip(clips, [/jump|leap|air/]);
+  const slideClip = findClip(clips, [/slide|roll/, /duck|crouch/]);
+  const idleClip = findClip(clips, [/idle|stand|breath/]);
+
+  if (runClip) actions.run = mixer.clipAction(runClip);
+  if (idleClip) actions.idle = mixer.clipAction(idleClip);
+  if (jumpClip) {
+    const act = mixer.clipAction(jumpClip);
+    act.setLoop(THREE.LoopOnce, 1);
+    act.clampWhenFinished = true;
+    actions.jump = act;
+  }
+  if (slideClip) {
+    const act = mixer.clipAction(slideClip);
+    act.setLoop(THREE.LoopOnce, 1);
+    act.clampWhenFinished = true;
+    actions.slide = act;
+  }
+
+  targetRig.rig.visible = false;
+  targetRig.group.add(pivot);
+  targetRig.model = {
+    pivot,
+    mixer,
+    actions,
+    activeKey: null,
+    emblem,
+  };
 }
 
 /** Build the curved bow and feathered quiver for Arjun. */
@@ -1044,7 +1173,7 @@ function makePlayer(style: RunnerStyle): PlayerRig {
   emblem.position.set(0, 1.33, 0.21);
   rig.add(emblem);
 
-  return {
+  const built: PlayerRig = {
     group,
     rig,
     leftLeg: leftLegParts.hip,
@@ -1059,6 +1188,12 @@ function makePlayer(style: RunnerStyle): PlayerRig {
     emblem,
     shadow,
   };
+
+  void loadRunnerAsset(style.id).then((gltf) => {
+    if (gltf) attachGltfActor(built, style, gltf);
+  });
+
+  return built;
 }
 
 let runnerIndex = Math.max(
@@ -2196,11 +2331,81 @@ function updateDust(dt: number, move: number) {
   }
 }
 
+function animateModelActor(
+  actor: ModelActor,
+  dt: number,
+  sliding: boolean,
+  scale: number,
+) {
+  let targetKey: ModelClipKey = "run";
+  if (state === "menu") {
+    targetKey = actor.actions.idle ? "idle" : "run";
+  } else if (!player.onGround) {
+    targetKey = actor.actions.jump ? "jump" : "run";
+  } else if (sliding) {
+    targetKey = actor.actions.slide ? "slide" : "run";
+  }
+
+  const nextAction = actor.actions[targetKey] ?? actor.actions.run;
+  if (nextAction && actor.activeKey !== targetKey) {
+    const prevAction = actor.activeKey ? actor.actions[actor.activeKey] : undefined;
+    if (prevAction && prevAction !== nextAction) {
+      prevAction.fadeOut(0.14);
+    }
+    nextAction.reset().fadeIn(0.14).play();
+    actor.activeKey = targetKey;
+  }
+
+  // Fallback pose offsets if a .glb lacks dedicated jump or slide clips.
+  const fallbackSlide = sliding && !actor.actions.slide;
+  const targetY = fallbackSlide ? -0.42 * scale : 0;
+  const targetLean = fallbackSlide ? 0.52 : 0;
+  const targetScaleY = fallbackSlide ? 0.86 : 1 - player.landSquash * 0.08;
+  actor.pivot.position.y += (targetY - actor.pivot.position.y) * Math.min(1, dt * 16);
+  actor.pivot.rotation.x += (targetLean - actor.pivot.rotation.x) * Math.min(1, dt * 14);
+  actor.pivot.scale.y += (targetScaleY - actor.pivot.scale.y) * Math.min(1, dt * 16);
+
+  actor.pivot.rotation.z +=
+    (THREE.MathUtils.clamp(-player.vx * 0.024, -0.24, 0.24) -
+      actor.pivot.rotation.z) *
+    Math.min(1, dt * 14);
+  actor.pivot.rotation.y +=
+    (THREE.MathUtils.clamp(-player.vx * 0.014, -0.16, 0.16) -
+      actor.pivot.rotation.y) *
+    Math.min(1, dt * 12);
+
+  const speed = Math.min(MAX_SPEED, START_SPEED + distance * SPEED_GAIN);
+  const speedRatio = 0.85 + ((speed - START_SPEED) / (MAX_SPEED - START_SPEED)) * 0.6;
+  const timeScale =
+    state === "menu"
+      ? actor.actions.idle
+        ? 1
+        : 0.42
+      : timeSlip > 0
+        ? 0.45
+        : speedRatio;
+  actor.mixer.update(dt * timeScale);
+
+  actor.emblem.rotation.z += dt * (timeSlip > 0 ? 7.5 : 2.2);
+  actor.emblem.scale.setScalar(timeSlip > 0 ? 1.25 : 1);
+}
+
 function animatePlayer(dt: number) {
   const sliding = player.sliding > 0;
   player.landSquash = Math.max(0, player.landSquash - dt * 5.2);
 
+  const shadowScale = Math.max(0.45, 1 - player.y * 0.22);
+  rig.shadow.position.y = -player.y + 0.025;
+  rig.shadow.scale.setScalar(shadowScale);
+  (rig.shadow.material as THREE.MeshBasicMaterial).opacity =
+    0.82 * shadowScale;
+
   const runnerStyle = RUNNERS[runnerIndex];
+  if (rig.model) {
+    animateModelActor(rig.model, dt, sliding, runnerStyle.scale);
+    return;
+  }
+
   const baseScale = runnerStyle.scale;
   const targetScaleY = sliding
     ? baseScale * 0.85
@@ -2292,15 +2497,9 @@ function animatePlayer(dt: number) {
     mesh.geometry.computeVertexNormals();
   }
 
-  // Spin the golden chakra emblem on the runner's back and scale ground shadow with height.
+  // Spin the golden chakra emblem on the runner's back.
   rig.emblem.rotation.z += dt * (timeSlip > 0 ? 7.5 : 2.2);
   rig.emblem.scale.setScalar(timeSlip > 0 ? 1.25 : 1);
-
-  const shadowScale = Math.max(0.45, 1 - player.y * 0.22);
-  rig.shadow.position.y = -player.y + 0.025;
-  rig.shadow.scale.setScalar(shadowScale);
-  (rig.shadow.material as THREE.MeshBasicMaterial).opacity =
-    0.82 * shadowScale;
 }
 
 function updatePlayer(dt: number) {
